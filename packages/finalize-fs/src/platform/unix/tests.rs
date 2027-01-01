@@ -89,6 +89,81 @@ fn open_root_rejects_an_intermediate_symbolic_link() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn open_root_traverses_search_only_ancestors() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::CommandExt;
+
+    // Container builds often test as root, which bypasses DAC. Run this test
+    // in an unprivileged child so an O_RDONLY traversal cannot falsely pass.
+    if unsafe { libc::geteuid() } == 0 {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("platform::unix::tests::open_root_traverses_search_only_ancestors")
+            .uid(65534)
+            .gid(65534)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+
+    struct Fixture(std::path::PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            for relative in ["private", "private/inner", "private/inner/downloads"] {
+                let _ = std::fs::set_permissions(
+                    self.0.join(relative),
+                    std::fs::Permissions::from_mode(0o700),
+                );
+            }
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let base = std::env::temp_dir().join(format!("motrix-search-only-{}", std::process::id()));
+    std::fs::create_dir_all(base.join("private/inner/downloads")).unwrap();
+    let fixture = Fixture(base.canonicalize().unwrap());
+    let private = fixture.0.join("private");
+    let inner = private.join("inner");
+    let downloads = inner.join("downloads");
+    std::fs::write(downloads.join("pending"), b"complete payload").unwrap();
+    for parent in [&private, &inner] {
+        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o111)).unwrap();
+        assert!(std::fs::read_dir(parent).is_err());
+    }
+    let root = open_root(downloads.to_str().unwrap()).unwrap();
+    let artifact = super::open_artifact_for_rename(&root, "pending").unwrap();
+    super::rename_opened_no_replace(&artifact, &root, "finished").unwrap();
+    super::sync_root_mode(&root).unwrap();
+    assert_eq!(
+        std::fs::read(downloads.join("finished")).unwrap(),
+        b"complete payload"
+    );
+    assert!(!downloads.join("pending").exists());
+    for parent in [&private, &inner] {
+        assert_eq!(
+            std::fs::metadata(parent).unwrap().permissions().mode() & 0o777,
+            0o111
+        );
+    }
+    std::fs::set_permissions(&downloads, std::fs::Permissions::from_mode(0o111)).unwrap();
+    assert!(
+        matches!(open_root(downloads.to_str().unwrap()), Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied)
+    );
+    std::fs::set_permissions(&downloads, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(
+        matches!(open_root(downloads.to_str().unwrap()), Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied)
+    );
+}
+
 #[test]
 fn held_remove_rejects_a_replaced_name_and_preserves_the_replacement() {
     let base = std::env::temp_dir().join(format!(
@@ -254,9 +329,16 @@ fn private_isolation_checks_identity_permissions_and_resumes_removal() {
         b"unrelated"
     );
     std::fs::remove_file(base.join("private/payload")).unwrap();
+    for mode in [0o770, 0o707, 0o777, 0o500] {
+        std::fs::set_permissions(base.join("private"), std::fs::Permissions::from_mode(mode))
+            .unwrap();
+        assert!(super::isolate_opened(&artifact, &private, "payload", &id).is_err());
+        assert_eq!(std::fs::read(base.join("source")).unwrap(), b"complete");
+        assert!(!base.join("private/payload").exists());
+    }
+    // NTFS-3G without POSIX permissions synthesizes this mode on a umask=022
+    // mount, even when mkdir requests 0700. Only the owner can mutate names.
     std::fs::set_permissions(base.join("private"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(super::isolate_opened(&artifact, &private, "payload", &id).is_err());
-    std::fs::set_permissions(base.join("private"), std::fs::Permissions::from_mode(0o700)).unwrap();
     super::isolate_opened(&artifact, &private, "payload", &id).unwrap();
     assert!(!base.join("source").exists());
     drop(artifact);
@@ -308,20 +390,33 @@ fn held_link_is_exclusive_and_preserves_the_source() {
 #[test]
 #[ignore = "requires MOTRIX_FINALIZE_NFS_ROOT pointing at a writable NFS mount"]
 fn nfs_supports_link_publication_and_private_removal() {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let parent = std::env::var("MOTRIX_FINALIZE_NFS_ROOT").expect("NFS test root");
+    check_mounted_link_publication(&parent, 0x6969, 0o700);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires MOTRIX_FINALIZE_NTFS_ROOT on NTFS-3G with umask=022 and no POSIX permissions"]
+fn ntfs_supports_link_publication_and_private_removal() {
+    let parent = std::env::var("MOTRIX_FINALIZE_NTFS_ROOT").expect("NTFS test root");
+    check_mounted_link_publication(&parent, 0x65735546, 0o755);
+}
+
+#[cfg(target_os = "linux")]
+fn check_mounted_link_publication(parent: &str, filesystem_type: u64, isolation_mode: u32) {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
     let base =
-        std::path::Path::new(&parent).join(format!("motrix-nfs-{}-{nonce}", std::process::id()));
+        std::path::Path::new(parent).join(format!("motrix-mounted-{}-{nonce}", std::process::id()));
     std::fs::create_dir(&base).unwrap();
     let root = open_root(base.to_str().unwrap()).unwrap();
     assert_eq!(
         rustix::fs::fstatfs(&root.0).unwrap().f_type as u64,
-        0x6969,
-        "test root must really be NFS"
+        filesystem_type,
+        "test root must use the requested filesystem"
     );
     std::fs::write(base.join("source.motrix"), b"complete download").unwrap();
     let artifact = super::open_artifact_for_rename(&root, "source.motrix").unwrap();
@@ -345,6 +440,7 @@ fn nfs_supports_link_publication_and_private_removal() {
     std::fs::set_permissions(base.join("private"), std::fs::Permissions::from_mode(0o700)).unwrap();
     let private = open_root(base.join("private").to_str().unwrap()).unwrap();
     let metadata = std::fs::metadata(base.join("private")).unwrap();
+    assert_eq!(metadata.mode() & 0o777, isolation_mode);
     super::isolate_opened(
         &source,
         &private,
@@ -354,12 +450,127 @@ fn nfs_supports_link_publication_and_private_removal() {
     .unwrap();
     drop(source);
     let isolated = open_artifact(&private, "payload").unwrap();
-    remove_opened(&isolated, "payload", true).unwrap();
+    let survivor = super::open_artifact_for_rename(&root, "target").unwrap();
+    super::remove_opened_preserving(&isolated, "payload", true, &survivor).unwrap();
     drop(isolated);
     assert!(!base.join("source.motrix").exists());
     assert_eq!(
         std::fs::read(base.join("target")).unwrap(),
         b"complete download"
+    );
+    drop(survivor);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn competing_target_creation_never_overwrites_either_payload() {
+    use std::io::Write;
+    use std::sync::Barrier;
+    let base =
+        std::env::temp_dir().join(format!("motrix-rename-competition-{}", std::process::id()));
+    std::fs::create_dir_all(&base).unwrap();
+    let base = base.canonicalize().unwrap();
+    let root = open_root(base.to_str().unwrap()).unwrap();
+    for index in 0..16 {
+        let source = format!("source-{index}.motrix");
+        let target = format!("target-{index}");
+        std::fs::write(base.join(&source), b"download").unwrap();
+        let artifact = super::open_artifact_for_rename(&root, &source).unwrap();
+        let barrier = Barrier::new(2);
+        std::thread::scope(|scope| {
+            let creator = scope.spawn(|| {
+                barrier.wait();
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(base.join(&target))
+                {
+                    Ok(mut file) => {
+                        file.write_all(b"competitor").unwrap();
+                        true
+                    }
+                    Err(error) => {
+                        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+                        false
+                    }
+                }
+            });
+            barrier.wait();
+            let renamed = super::rename_opened_no_replace(&artifact, &root, &target);
+            if creator.join().unwrap() {
+                let error = renamed.unwrap_err();
+                assert_eq!(crate::error::classify_error(&error), "target_exists");
+                assert_eq!(std::fs::read(base.join(&source)).unwrap(), b"download");
+                assert_eq!(std::fs::read(base.join(&target)).unwrap(), b"competitor");
+            } else {
+                assert_eq!(renamed.unwrap().directory_sync_mode, "directory_flushed");
+                assert!(!base.join(&source).exists());
+                assert_eq!(std::fs::read(base.join(&target)).unwrap(), b"download");
+            }
+        });
+    }
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn nas_removal_binds_the_selected_inode_without_hashing_large_payloads() {
+    use std::os::unix::fs::MetadataExt;
+    let base = std::env::temp_dir().join(format!("motrix-nas-remove-large-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let base = base.canonicalize().unwrap();
+    let file = std::fs::File::create(base.join("payload")).unwrap();
+    file.set_len(8 * 1024 * 1024 * 1024).unwrap();
+    let metadata = file.metadata().unwrap();
+    let identity = format!("{}:{}", metadata.dev(), metadata.ino());
+    let root = open_root(base.to_str().unwrap()).unwrap();
+    assert!(super::open_removal(&root, "payload", "0:0").is_err());
+    let artifact = super::open_removal(&root, "payload", &identity).unwrap();
+    assert!(artifact.opened_file_sha256.is_none());
+    assert!(super::copy_opened(&artifact, &root, "copy").is_err());
+    remove_opened(&artifact, ".removed", false).unwrap();
+    assert!(!base.join("payload").exists());
+    assert!(!base.join("copy").exists());
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn nas_removal_retains_tree_and_file_mutation_guards() {
+    use std::os::unix::fs::MetadataExt;
+    let base =
+        std::env::temp_dir().join(format!("motrix-nas-remove-change-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("tree/nested")).unwrap();
+    let base = base.canonicalize().unwrap();
+    std::fs::write(base.join("tree/nested/file"), b"original").unwrap();
+    let metadata = std::fs::metadata(base.join("tree")).unwrap();
+    let root = open_root(base.to_str().unwrap()).unwrap();
+    let tree = super::open_removal(
+        &root,
+        "tree",
+        &format!("{}:{}", metadata.dev(), metadata.ino()),
+    )
+    .unwrap();
+    assert!(super::copy_opened(&tree, &root, "copy").is_err());
+    std::fs::write(base.join("tree/nested/added"), b"added").unwrap();
+    assert!(remove_opened(&tree, ".removed-tree", false).is_err());
+    assert!(base.join(".removed-tree/nested/added").exists());
+    std::fs::write(base.join("file"), b"original").unwrap();
+    let metadata = std::fs::metadata(base.join("file")).unwrap();
+    let file = super::open_removal(
+        &root,
+        "file",
+        &format!("{}:{}", metadata.dev(), metadata.ino()),
+    )
+    .unwrap();
+    std::fs::write(base.join("file"), b"changed contents").unwrap();
+    assert!(remove_opened(&file, ".removed-file", false).is_err());
+    assert_eq!(
+        std::fs::read(base.join("file")).unwrap(),
+        b"changed contents"
     );
     std::fs::remove_dir_all(base).unwrap();
 }

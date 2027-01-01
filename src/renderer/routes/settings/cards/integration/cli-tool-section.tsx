@@ -1,4 +1,6 @@
 import { CopyButton } from '@renderer/components/desktop-kit/copy-button'
+import { MiddleEllipsis } from '@renderer/components/desktop-kit/middle-ellipsis'
+import { ChevronRightIcon, StatusErrorIcon } from '@renderer/components/icons'
 import {
   Alert,
   AlertDescription,
@@ -40,7 +42,6 @@ import {
   CliToolReason,
   type CliToolStatus,
 } from '@shared/types/cli-tool'
-import { ChevronRight, CircleAlert } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useCliTool } from './use-cli-tool'
@@ -87,6 +88,8 @@ function reasonKey(reason: CliToolReason | null): string {
       return 'settings.integration.cli.tool.reason.nodeTooOld'
     case CliToolReason.ManagerMissing:
       return 'settings.integration.cli.tool.reason.managerMissing'
+    case CliToolReason.Portable:
+      return 'settings.portable.integrationUnavailable'
     case CliToolReason.Sandboxed:
       return 'settings.integration.cli.tool.reason.sandboxed'
     case CliToolReason.UnsupportedWeb:
@@ -293,11 +296,8 @@ export function CliToolSection() {
                 <dt className="text-muted-foreground">
                   {t('settings.integration.cli.tool.metadata.path')}
                 </dt>
-                <dd
-                  className="min-w-0 break-all font-mono"
-                  title={status.executablePath}
-                >
-                  {status.executablePath}
+                <dd className="min-w-0">
+                  <MiddleEllipsis text={status.executablePath} maxChars={64} />
                 </dd>
               </>
             )}
@@ -318,7 +318,7 @@ export function CliToolSection() {
               status.phase === CliToolPhase.Error ? 'destructive' : 'default'
             }
           >
-            <CircleAlert aria-hidden="true" />
+            <StatusErrorIcon aria-hidden="true" />
             <AlertTitle>
               {t('settings.integration.cli.tool.attentionTitle')}
             </AlertTitle>
@@ -337,7 +337,7 @@ export function CliToolSection() {
             <CollapsibleTrigger
               render={<Button type="button" variant="ghost" size="xs" />}
             >
-              <ChevronRight
+              <ChevronRightIcon
                 data-icon="inline-start"
                 aria-hidden="true"
                 className={cn(

@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { TaskActivityService, TaskActivityStore } from '@core/activity'
+import { createPairedDownloadPolicy } from '@core/bridge/agent-download'
 import {
   acquireBridgeDataDirLock,
   type BridgeDataDirLockHandle,
@@ -12,7 +13,7 @@ import { createExtensionIdentityResolver } from '@core/bridge/extension-identity
 import { FileRegistryStoreAdapter } from '@core/bridge/registry-store-adapter'
 import { TrustedExtensionRegistry } from '@core/bridge/trusted-extension-registry'
 import { BridgeReceiver } from '@core/bridge-receiver/bridge-receiver'
-import { Aria2SegmentClient } from '@core/download/aria2-segment-client'
+import { createDownloadDirectories } from '@core/bridge-receiver/download-directories'
 import { Aria2Adapter } from '@core/engine/aria2/aria2-adapter'
 import { Aria2ConfigBuilder } from '@core/engine/aria2/aria2-config-builder'
 import { Aria2ProcessManager } from '@core/engine/aria2/aria2-process-manager'
@@ -21,20 +22,19 @@ import { Aria2TrustStore } from '@core/engine/aria2/aria2-trust-store'
 import { CompletedTaskStartupGuard } from '@core/engine/aria2/completed-task-startup-guard'
 import { createDnsFallbackConsumer } from '@core/engine/aria2/dns-fallback'
 import { JsonRpcProtocol } from '@core/engine/aria2/json-rpc-protocol'
-import {
-  PollingScheduler,
-  type PollingTaskUpdateSource,
-} from '@core/engine/aria2/polling-scheduler'
-import { translateRawToTask } from '@core/engine/aria2/translate'
-import type { Aria2RawStatus } from '@core/engine/aria2/types'
+import { PollingScheduler } from '@core/engine/aria2/polling-scheduler'
 import { WebSocketTransport } from '@core/engine/aria2/web-socket-transport'
-import {
-  ENGINE_READY_TIMEOUT_MS,
-  EngineSupervisor,
-} from '@core/engine/engine-supervisor'
+import { EngineSupervisor } from '@core/engine/engine-supervisor'
 import { EventBus } from '@core/events/event-bus'
-import { pathExists } from '@core/fs/path-exists'
 import { GeoIPManager } from '@core/geoip/geo-ip-manager'
+import {
+  bindEngineCompletionAndPolling,
+  createCoreRecoveryService,
+  createFinalizeDepsFactory,
+  registerCoreRuntimeSubscribers,
+} from '@core/host/runtime/engine-wiring'
+import { createPolledTasksHandler } from '@core/host/runtime/polled-tasks-reconciler'
+import { dispatchSettingsChangedEvents } from '@core/host/runtime/settings-change-dispatcher'
 import { LocaleCoordinator } from '@core/i18n/locale-coordinator'
 import {
   AsyncWorkTracker,
@@ -44,16 +44,18 @@ import {
   TaskInspectorActivityStore,
   taskInspectorActivityEnvironment,
 } from '@core/inspector-activity'
+import { getLegacyQuarantinedGids } from '@core/legacy-import/legacy-task-policy'
 import { newTaskId } from '@core/lib/ids'
 import { getLogger, initLogger } from '@core/logger'
-import { registerEngineCompatibilitySubscriber } from '@core/notifications/engine-compatibility-subscriber'
-import { registerEngineFailureSubscriber } from '@core/notifications/engine-failure-subscriber'
+import { MediaSelectionQueue } from '@core/media/media-selection-queue'
+import { MediaSelectionRecords } from '@core/media/media-selection-records'
+import { makeResolveMedia } from '@core/media/page-resolver'
+import { createPageTransfers } from '@core/media/page-transfers'
+import { createShellYtdlpResolver } from '@core/media/ytdlp/host-resolver'
 import { NotificationCenter } from '@core/notifications/notification-center'
 import { NotificationKinds } from '@shared/types/notification'
-import { createNotificationOccurrenceConsumer } from '@core/notifications/occurrence-consumer'
 import { projectActiveToLegacy } from '@core/plugin/capabilities/ffmpeg-detect'
 import { wireCommandSystem } from '@core/plugin/commands/wire'
-import { pluginSecretFields } from '@core/plugin/configuration-schema'
 import { resolveFinalizeSidecarPath } from '@core/plugin/finalize/sidecar-path'
 import { GrantsManager } from '@core/plugin/grants/grants-manager'
 import { ActivationDispatcher } from '@core/plugin/host/activation-dispatcher'
@@ -62,13 +64,16 @@ import {
   parsePluginIdleDisposeMs,
 } from '@core/plugin/host/plugin-host'
 import { PluginInstaller } from '@core/plugin/install/plugin-installer'
+import { PluginHttpClient } from '@core/plugin/network/plugin-http-client'
 import { PluginRegistry } from '@core/plugin/plugin-registry'
 import { RegistryClient } from '@core/plugin/registry/registry-client'
 import type { PluginHookRuntime } from '@core/plugin/runtime/plugin-hook-runtime'
 import { createPluginRuntime } from '@core/plugin/runtime/runtime-factory'
 import { PluginRuntimeStartupCoordinator } from '@core/plugin/runtime/startup-coordinator'
+import { PluginSecurityService } from '@core/plugin/security/security-service'
 import { PluginStateStore } from '@core/plugin/state/plugin-state-store'
 import { AppliedDownloadProxyPolicy } from '@core/proxy/applied-download-proxy-policy'
+import { createProxyApplier } from '@core/proxy/applier'
 import { ProxyBridgeManager } from '@core/proxy/proxy-bridge-manager'
 import { MotrixDatabase } from '@core/session/motrix-database'
 import { SessionManager } from '@core/session/session-manager'
@@ -85,12 +90,7 @@ import {
   reAddTask as reAddTaskAction,
   resumeTask as resumeTaskAction,
 } from '@core/task/actions'
-import {
-  type FinalizeArtifactCommitRequest,
-  finalizeTask,
-} from '@core/task/actions/finalize-task'
 import { removeTask } from '@core/task/actions/remove-task'
-import { commitPolledTerminalTransition } from '@core/task/actions/shared'
 import { CompletedEngineTaskCleanup } from '@core/task/completed-engine-task-cleanup'
 import { handleCreateTask } from '@core/task/create-task-handler'
 import {
@@ -101,19 +101,11 @@ import { DirectResourceValidatorService } from '@core/task/direct-resource-valid
 import { FileCleanupServiceImpl } from '@core/task/file-cleanup-service'
 import { FinalNamePickerImpl } from '@core/task/final-name-picker'
 import { MediaMetaStoreImpl } from '@core/task/media-meta-store'
-import {
-  hasEngineTaskDelta,
-  mergeEngineTask,
-} from '@core/task/merge-engine-task'
-import { createFailureLogConsumer } from '@core/task/occurrences/log-consumer'
 import { OccurrenceDispatcher } from '@core/task/occurrences/occurrence-dispatcher'
-import { shouldSkipEngineCompletionFinalize } from '@core/task/should-skip-engine-completion-finalize'
 import { slimTasksForBroadcast } from '@core/task/slim-task-for-broadcast'
 import { TaskManager } from '@core/task/task-manager'
-import {
-  defaultRecoveryFs,
-  TaskRecoveryServiceImpl,
-} from '@core/task/task-recovery-service'
+import type { TaskRecoveryServiceImpl } from '@core/task/task-recovery-service'
+import { taskRowToDownloadTask } from '@core/task/task-row-to-download-task'
 import { TaskUpdatePublisher } from '@core/task/task-update-publisher'
 import { TorrentMetaStoreImpl } from '@core/task/torrent-meta-store'
 import { MagnetSelectionTimeout } from '@core/torrent/magnet-selection-timeout'
@@ -126,17 +118,20 @@ import {
   TrackerStore,
   TrackerSyncer,
 } from '@core/tracker'
+import { TaskTrackerRepository } from '@core/tracker/task-tracker-repository'
 import { resolveSupportedLocale } from '@shared/constants/locales'
 import { Commands } from '@shared/protocol/commands'
 import { Events } from '@shared/protocol/events'
 import type { TaskCreateCommandResult } from '@shared/schemas/add-task'
+import { synologyFileStationUrl } from '@shared/schemas/nas-files'
 import { REGISTRY_CACHE_FILENAME } from '@shared/schemas/registry'
 import { EngineState } from '@shared/types/engine'
+import { getHiddenNotificationKinds } from '@shared/types/notification'
 import type { AppSettings } from '@shared/types/settings'
-import type { DownloadTask } from '@shared/types/task'
-import { TaskType } from '@shared/types/task'
+import { type DownloadTask, TaskKind } from '@shared/types/task'
 import pino from 'pino'
 import packageJson from '../../package.json' with { type: 'json' }
+import { ServerUpdateService } from './app-update-service'
 import {
   bootstrapBridgeForServer,
   type ServerBridgeRuntime,
@@ -149,6 +144,7 @@ import { diagnoseMdxpPublicUrl } from './bridge/public-url-diagnostic'
 import { parseRemoteExtensionConfig } from './bridge/remote-extension-config'
 import { logRemoteExtensionPairingReady } from './bridge/remote-extension-startup-log'
 import {
+  establishLinuxServerProcessOwnershipAuthority,
   establishServerProcessOwnershipAuthority,
   ServerProcessOwnershipError,
 } from './bridge/server-process-ownership-authority'
@@ -164,8 +160,35 @@ import {
 import { createApp } from './http/app'
 import { buildServerCommandHandlers } from './ipc/commands'
 import { buildServerQueryHandlers } from './ipc/queries'
-import { provisionOperatorToken } from './operator-token'
+import { createServerMediaRuntime } from './media-runtime'
+import { persistOperatorToken, provisionOperatorToken } from './operator-token'
+import { FnosAccountAuthority } from './platform/fnos/accounts'
+import { FnosFiles } from './platform/fnos/files'
+import { registerFnosRoutes } from './platform/fnos/routes'
+import { fnosRuntime, listenFnos } from './platform/fnos/runtime'
+import { listenNasClientGateway } from './platform/nas/client-gateway'
+import { NasFileRemover } from './platform/nas/file-remover'
+import { registerNasFileRoutes } from './platform/nas/file-routes'
+import {
+  currentNasUser,
+  nasIdentitySchema,
+  runAsNasUser,
+} from './platform/nas/identity'
+import { NasRecoveryAccess } from './platform/nas/recovery-access'
+import { NasTaskAccess } from './platform/nas/task-access'
 import { createNodePlatformServices } from './platform/services'
+import { SynologyAccounts } from './platform/synology/accounts'
+import { probeDsmApi } from './platform/synology/api'
+import { SynologyFiles } from './platform/synology/files'
+import { synologyGateway } from './platform/synology/identity'
+import {
+  dsmDefaultSaveDir,
+  dsmGatewayGroupId,
+  listenSynology,
+  synologyRuntime,
+} from './platform/synology/runtime'
+import { synologySettingsHandlers } from './platform/synology/settings'
+import { SynologyTaskFiles } from './platform/synology/task-files'
 import { createServerCapabilityHost } from './plugin/capability-host'
 import {
   createServerCommunityPluginPolicy,
@@ -177,7 +200,6 @@ import { ServerPluginInstallService } from './plugin/install-service'
 import { resolveServerPluginsDir } from './plugin/plugins-dir'
 import { serverBootstrapInstall } from './plugin/server-bootstrap-installer'
 import { PluginUploadStore } from './plugin/upload-store'
-import { createServerProxyApplier } from './proxy/wiring'
 import { registerServerDiagnosticsRoute } from './routes/diagnostics'
 import { registerPluginUploadRoute } from './routes/plugin-uploads'
 import { registerTasksBulkRoutes } from './routes/tasks-bulk'
@@ -187,6 +209,7 @@ import { ServerDirectoryService } from './server-directory-service'
 import {
   createServerExitCoordinator,
   createServerShutdown,
+  registerServerExitSignals,
   runServerStartup,
   type ServerShutdownActions,
 } from './shutdown'
@@ -196,9 +219,14 @@ import { createServerPersistTask } from './task-persistence'
 let requestActiveServerExit: ((code: number) => Promise<void>) | null = null
 
 async function main() {
+  const fnos = fnosRuntime()
+  const synology = synologyRuntime()
+  const nas = fnos ?? synology
+  const dsmAccounts = synology ? new SynologyAccounts() : undefined
   // ─── Logger ───────────────────────────────────────────────────
   initLogger(pino({ level: process.env.LOG_LEVEL ?? 'info' }))
   const log = getLogger('server')
+  const dsmAuthority = synology ? await probeDsmApi() : undefined
   const torrentBodyLimitBytes = parseTorrentBodyLimit(
     process.env.MOTRIX_TORRENT_BODY_LIMIT_MIB
   )
@@ -253,11 +281,7 @@ async function main() {
     process.exit(Math.max(code, startupExitCode))
   })
   requestActiveServerExit = requestExit
-  const shutdownAndExit = () => {
-    void requestExit(0)
-  }
-  process.once('SIGINT', shutdownAndExit)
-  process.once('SIGTERM', shutdownAndExit)
+  registerServerExitSignals(requestExit)
 
   const runShellAsyncWork = (
     label: string,
@@ -286,6 +310,59 @@ async function main() {
     onListenerError: (channel, err) =>
       log.warn({ err, channel }, 'event listener threw'),
   })
+  const serverDir = path.dirname(fileURLToPath(import.meta.url))
+  const rendererDir =
+    process.env.MOTRIX_RENDERER_DIR ??
+    path.resolve(serverDir, '..', 'renderer-web')
+  const nasSettings =
+    synology && dsmAccounts
+      ? await synologySettingsHandlers(synology.variable, dsmAccounts)
+      : undefined
+  if (synology && dsmAccounts && nasSettings) {
+    const unavailable = nasSettings.unavailableRoots
+    if (unavailable.length) {
+      // Keep the task database, finalize journals and engine session untouched
+      // until every grant can be checked. A fresh start applies any repairs.
+      const recoveryApp = await createApp({
+        basePath: process.env.MOTRIX_WEB_BASE_PATH,
+        rendererDir,
+        eventBus,
+        nasGateway: {
+          ...synologyGateway(synology.socketPath, dsmAccounts),
+          capabilities: {
+            settings: true,
+            fileActions: false,
+            torrentPicker: false,
+            clientGateway: false,
+          },
+          unavailableDownloadRoots: unavailable,
+        },
+        clientPairing: { cli: false, extension: false },
+        commandHandlers: nasSettings.commandHandlers,
+        queryHandlers: nasSettings.queryHandlers,
+        healthCheck: () => ({
+          ok: shellAsyncWork.isAccepting(),
+          status: 'storage-recovery',
+          engine: { state: EngineState.Stopped },
+        }),
+      })
+      shutdownActions.closeIngress = () => recoveryApp.close()
+      if (!shellAsyncWork.isAccepting()) {
+        await recoveryApp.close()
+        return
+      }
+      await listenSynology(recoveryApp, synology.socketPath)
+      if (!shellAsyncWork.isAccepting()) {
+        await recoveryApp.close()
+        return
+      }
+      log.warn(
+        { count: unavailable.length },
+        'DSM download folders unavailable; settings are available'
+      )
+      return
+    }
+  }
   const taskManager = new TaskManager()
   // Coalesces the per-commit TaskUpdated fan-out (see
   // docs/superpowers/specs/2026-08-07-task-updated-emit-coalescing-design.md).
@@ -325,51 +402,22 @@ async function main() {
     {
       defaultSaveDir: configuredDefaultSaveDir,
       onChange: (old, updated) => {
-        eventBus.emit(Events.SettingsChanged, { old, updated })
-        if (old.app.liquidGlassEffect !== updated.app.liquidGlassEffect) {
-          eventBus.emit(Events.LiquidGlassChanged, {
-            liquidGlassEffect: updated.app.liquidGlassEffect,
-          })
-        }
-        if (old.app.byteUnitSystem !== updated.app.byteUnitSystem) {
-          eventBus.emit(Events.ByteUnitSystemChanged, {
-            byteUnitSystem: updated.app.byteUnitSystem,
-          })
-        }
-        if (
-          JSON.stringify(old.app.directoryPreferences) !==
-          JSON.stringify(updated.app.directoryPreferences)
-        ) {
-          eventBus.emit(
-            Events.DirectoryPreferencesChanged,
-            structuredClone(updated.app.directoryPreferences)
-          )
-        }
-        if (old.app.reduceMotion !== updated.app.reduceMotion) {
-          eventBus.emit(Events.ReducedMotionChanged, {
-            reduceMotion: updated.app.reduceMotion,
-          })
-        }
-        if (
-          speedLimitController &&
-          JSON.stringify(old.speedLimit) !== JSON.stringify(updated.speedLimit)
-        ) {
-          void speedLimitController.recompute()
-        }
-        const activeGeoipManager = geoipManager
-        if (
-          activeGeoipManager &&
-          (old.geoip.enabled !== updated.geoip.enabled ||
-            old.geoip.source !== updated.geoip.source)
-        ) {
-          runShellAsyncWork('geoip settings update', () =>
-            activeGeoipManager.onSettingsChanged(old.geoip, updated.geoip)
-          )
-        }
+        dispatchSettingsChangedEvents(old, updated, {
+          eventBus,
+          geoipManager,
+          speedLimitController,
+          scheduleGeoipChange: (operation) => {
+            runShellAsyncWork('geoip settings update', operation)
+          },
+        })
       },
     }
   )
   await settingsManager.load()
+  const pluginHttpClient = new PluginHttpClient(() =>
+    settingsManager.getProxy()
+  )
+  shutdownActions.closePluginNetwork = () => pluginHttpClient.close()
   if (!shellAsyncWork.isAccepting()) return
   const activeGeoipManager = new GeoIPManager({
     settingsManager,
@@ -382,23 +430,45 @@ async function main() {
   })
   geoipManager = activeGeoipManager
   shutdownActions.stopGeoIP = () => activeGeoipManager.stop()
-  const hasDefaultSaveDirOverride = Boolean(
-    process.env.MOTRIX_DEFAULT_SAVE_DIR?.trim()
-  )
+  const hasDefaultSaveDirOverride =
+    !nas && Boolean(process.env.MOTRIX_DEFAULT_SAVE_DIR?.trim())
   const effectiveDefaultSaveDir = hasDefaultSaveDirOverride
     ? configuredDefaultSaveDir
-    : settingsManager.getApp().defaultSaveDir
-  const downloadPathPolicy = await createServerDownloadPathPolicy({
-    defaultSaveDir: effectiveDefaultSaveDir,
-    allowedSaveDirsValue: process.env.MOTRIX_ALLOWED_SAVE_DIRS,
-  })
+    : synology
+      ? dsmDefaultSaveDir(
+          settingsManager.getApp().defaultSaveDir,
+          configuredDefaultSaveDir,
+          process.env.MOTRIX_ALLOWED_SAVE_DIRS
+        )
+      : settingsManager.getApp().defaultSaveDir
+  const nasFiles =
+    synology && dsmAccounts
+      ? new SynologyFiles(synology.configFile, dsmAccounts)
+      : fnos
+        ? new FnosFiles(process.env, process.env.MOTRIX_FNOS_API_SOCKET)
+        : undefined
+  const downloadPathPolicy = nasFiles
+    ? await nasFiles.policy(effectiveDefaultSaveDir)
+    : await createServerDownloadPathPolicy({
+        defaultSaveDir: effectiveDefaultSaveDir,
+        allowedSaveDirsValue: process.env.MOTRIX_ALLOWED_SAVE_DIRS,
+      })
   if (
-    hasDefaultSaveDirOverride &&
+    (hasDefaultSaveDirOverride || synology) &&
     settingsManager.getApp().defaultSaveDir !== effectiveDefaultSaveDir
   ) {
     await settingsManager.update({
       app: { defaultSaveDir: effectiveDefaultSaveDir },
     })
+  }
+  if (!nasFiles && !downloadPathPolicy.hasExplicitAllowedRoots) {
+    log.warn(
+      {
+        defaultSaveDir: settingsManager.getApp().defaultSaveDir,
+        allowedSaveDirs: downloadPathPolicy.allowedSaveDirs,
+      },
+      'MOTRIX_ALLOWED_SAVE_DIRS is not set; confining server downloads to defaultSaveDir. Set MOTRIX_ALLOWED_SAVE_DIRS to authorize additional roots.'
+    )
   }
   log.info(
     {
@@ -457,7 +527,9 @@ async function main() {
 
   // ─── aria2 Infrastructure ─────────────────────────────────────
   const transport = new WebSocketTransport()
-  const protocol = new JsonRpcProtocol(transport)
+  const protocol = new JsonRpcProtocol(transport, {
+    maxRequestBytes: torrentBodyLimitBytes,
+  })
   const processManager = new Aria2ProcessManager({
     ownershipFilePath: path.join(platform.userDataDir, 'aria2-owner.json'),
   })
@@ -465,6 +537,7 @@ async function main() {
     path.join(platform.extraResourceDir, 'aria2.conf'),
     platform.userDataDir,
     {
+      supervisorPid: process.pid,
       rpcListenAll: parseServerBoolean(
         process.env.MOTRIX_ARIA2_RPC_LISTEN_ALL,
         'MOTRIX_ARIA2_RPC_LISTEN_ALL'
@@ -478,6 +551,13 @@ async function main() {
   const db = new MotrixDatabase(path.join(platform.userDataDir, 'motrix.db'))
   shutdownActions.closeDatabase = () => db.close()
   db.init()
+  const dsmTaskFiles = synology
+    ? new SynologyTaskFiles(db, downloadPathPolicy)
+    : undefined
+  await dsmTaskFiles?.initialize()
+  const nasTaskAccess = nasFiles
+    ? new NasTaskAccess(nasFiles, downloadPathPolicy, dsmTaskFiles)
+    : undefined
 
   // Delivers durably-persisted terminal/diagnosis occurrences to in-process
   // consumers (timeline, failure log); see the "occurrence consumer
@@ -533,7 +613,13 @@ async function main() {
   if (!shellAsyncWork.isAccepting()) return
   const pluginStateStore = new PluginStateStore(db.database)
   const devPath = process.env.MOTRIX_PLUGIN_DEV_PATH
+  const pluginSecurity = new PluginSecurityService({
+    fetchImpl: pluginHttpClient.fetch,
+    cachePath: path.join(platform.userDataDir, 'plugin-security.json'),
+  })
+  await pluginSecurity.initialize()
   const pluginRegistry = new PluginRegistry({
+    security: pluginSecurity,
     pluginsDir,
     builtinDir,
     stateStore: pluginStateStore,
@@ -555,13 +641,7 @@ async function main() {
     userDataDir: platform.userDataDir,
     pluginsDir,
     settingsManager,
-    configReader: (pluginId) => settingsManager.get().plugins[pluginId] ?? {},
-    secretFieldsFor: (pluginId) =>
-      pluginSecretFields(pluginRegistry.get(pluginId)?.manifest),
-    manifestCommandIdsFor: (pluginId) => {
-      const cmds = pluginRegistry.get(pluginId)?.manifest.contributes.commands
-      return new Set(cmds?.map((c) => c.id) ?? [])
-    },
+    manifestFor: (pluginId) => pluginRegistry.get(pluginId)?.manifest,
     localeSnapshotFor: (pluginId) =>
       pluginRegistry.getLocaleDictionaries(pluginId),
   })
@@ -575,14 +655,20 @@ async function main() {
   }
   await localeCoordinator.reconcile()
   if (!shellAsyncWork.isAccepting()) return
-  const serverDir = path.dirname(fileURLToPath(import.meta.url))
   const detectServerFfmpeg = makeServerFfmpegDetect({
     settingsManager,
     userDataDir: platform.userDataDir,
   })
   const detectPluginFfmpeg = async () =>
-    projectActiveToLegacy(await detectServerFfmpeg())
+    projectActiveToLegacy(
+      await pluginCapHost.ffmpeg.refreshDetection(detectServerFfmpeg)
+    )
   const pluginHost = new PluginHost({
+    security: pluginSecurity,
+    onSecurityChanged: () => {
+      eventBus.emit(Events.PluginSecurityChanged)
+      eventBus.emit(Events.ContributionIndexChanged)
+    },
     registry: pluginRegistry,
     stateStore: pluginStateStore,
     capabilityHost: pluginCapHost,
@@ -616,9 +702,11 @@ async function main() {
 
   const hostVersion = appVersion
   const registryClient = new RegistryClient({
+    fetchImpl: pluginHttpClient.fetch,
     cachePath: path.join(platform.userDataDir, REGISTRY_CACHE_FILENAME),
   })
   const pluginInstaller = new PluginInstaller({
+    security: pluginSecurity,
     pluginsDir,
     registry: pluginRegistry,
     stateStore: pluginStateStore,
@@ -633,6 +721,7 @@ async function main() {
   await pluginUploadStore.cleanupExpired()
   shutdownActions.closeIngress = () => pluginUploadStore.dispose()
   const pluginInstallService = new ServerPluginInstallService({
+    fetchImpl: pluginHttpClient.fetch,
     installer: pluginInstaller,
     registryClient,
     hostVersion,
@@ -713,12 +802,20 @@ async function main() {
       await proxyBridge.close()
     }
   }
+  const mediaRuntime = createServerMediaRuntime({
+    rpcClient,
+    adapter,
+    tempDir: runtimeDirectories.tempDir,
+    getPerformanceProfile: () =>
+      settingsManager.get().engine.performanceProfile,
+    detectFfmpeg: detectServerFfmpeg,
+  })
   const sessionManager = new SessionManager(
     taskManager,
     rpcClient,
     db,
     adapter,
-    undefined,
+    mediaRuntime.tmpRoot,
     undefined,
     undefined,
     () => {
@@ -728,12 +825,53 @@ async function main() {
         : null
     }
   )
+  supervisor.setSessionRecoveryStore(
+    sessionManager.getEngineSessionRecoveryStore()
+  )
+  const nasRecoveryAccess = nasTaskAccess
+    ? new NasRecoveryAccess({
+        access: nasTaskAccess,
+        policy: downloadPathPolicy,
+        tempDir: runtimeDirectories.tempDir,
+        getTask: (gid) => {
+          const owners = db
+            .getAllTasks()
+            .filter((pair) =>
+              pair.instances.some((instance) => instance.gid === gid)
+            )
+          return owners.length === 1
+            ? taskRowToDownloadTask(owners[0].task, owners[0].instances)
+            : undefined
+        },
+        getEnginePaths: async (gid) => {
+          const state = await rpcClient.tellStatus(gid, ['dir', 'files'])
+          return {
+            directory: state.dir,
+            files: state.files.map((file) => file.path),
+          }
+        },
+      })
+    : undefined
+  if (nasRecoveryAccess)
+    sessionManager.setRecoveryWriteAuthorization(
+      nasRecoveryAccess.authorizeWrite
+    )
   supervisor.setStartupGuard(
     new CompletedTaskStartupGuard({
       completedGids: () => sessionManager.getCompletedDirectEngineTaskIds(),
+      heldGids: () =>
+        new Set(
+          db
+            .getAllTasks()
+            .flatMap((pair) => [...getLegacyQuarantinedGids(pair)])
+        ),
       rpc: rpcClient,
       removeResult: (gid) => adapter.removeDownloadResult(gid),
+      authorizeResume: nasRecoveryAccess?.authorizeResume,
     })
+  )
+  supervisor.setPreReadyMaintenance(() =>
+    sessionManager.purgeEphemeralMediaRows()
   )
   shutdownActions.drainSession = () => sessionManager.stopAndDrain()
   const persistTask = createServerPersistTask(taskManager, sessionManager)
@@ -746,6 +884,12 @@ async function main() {
       ? pluginHookRuntime.persistTerminal(task, occurrence)
       : sessionManager.persistTaskWithOccurrence(task, occurrence)
   const pluginRuntime = await createPluginRuntime({
+    getTask: (id) => taskManager.getById(id),
+    authorizeOperationPath: async (candidate) => {
+      await new ServerDirectoryService(
+        downloadPathPolicy
+      ).resolvePreferenceDirectory(path.dirname(candidate))
+    },
     activation: pluginActivation,
     registry: pluginRegistry,
     grants: pluginGrants,
@@ -783,6 +927,8 @@ async function main() {
     },
   })
   pluginHookRuntime = pluginRuntime.hooks
+  await pluginHost.enforceSecurityPolicy()
+  pluginSecurity.start()
   const hookAuditLog = pluginRuntime.auditLog
   const hookOrchestrator = pluginRuntime.orchestrator
   const postDeliveryAbortController = new AbortController()
@@ -837,6 +983,8 @@ async function main() {
     trackerProber,
     trackerStore,
     {
+      runTaskMutation: (taskIds, operation) =>
+        taskInspectorActivityRuntime.runTaskMutation(taskIds, operation),
       pauseTask: (taskId) =>
         pauseTaskAction(taskId, {
           taskManager,
@@ -872,6 +1020,12 @@ async function main() {
     },
     (settings) => proxyBridge.resolveForFetch(settings)
   )
+  trackerManager.configureTaskTracking(
+    adapter,
+    taskManager,
+    new TaskTrackerRepository(db.database)
+  )
+
   shutdownActions.disposeTracker = () => trackerManager.stopAndDrain()
 
   // ─── Proxy Applier ────────────────────────────────────────────
@@ -879,19 +1033,27 @@ async function main() {
   // constructed without `applyUpdateAppProxy`. The engine supervisor has
   // already prepared any cold-start SOCKS5 bridge; applyAll keeps runtime
   // scopes aligned and invalidates the tracker proxy cache.
-  const proxyApplier = createServerProxyApplier(
-    supervisor,
+  const proxyApplier = createProxyApplier({
+    engineSupervisor: supervisor,
     trackerManager,
-    proxyBridge
-  )
+    proxyBridge,
+  })
+
+  const createParent = (
+    task: DownloadTask,
+    persist: () => void | Promise<void>
+  ) =>
+    taskInspectorActivityRuntime.parentTaskCreated(
+      task,
+      dsmTaskFiles ? () => dsmTaskFiles.create(task, persist) : persist
+    )
 
   const completedEngineTaskCleanup = new CompletedEngineTaskCleanup({
     taskManager,
     adapter,
     mintTaskId: newTaskId,
     persist: persistTaskWithOccurrence,
-    adopt: (task, persist) =>
-      taskInspectorActivityRuntime.parentTaskCreated(task, persist),
+    adopt: (task, persist) => createParent(task, persist),
     publish: publishTaskUpdateNow,
     dispatch: (occurrence) => occurrenceDispatcher.dispatch(occurrence),
     runTaskMutation: (ids, operation) =>
@@ -900,102 +1062,36 @@ async function main() {
   })
 
   // ─── Polling ──────────────────────────────────────────────────
-  async function handlePolledTasks(
-    rawTasks: Aria2RawStatus[],
-    source: PollingTaskUpdateSource
-  ): Promise<void> {
-    if (supervisor.getState() !== EngineState.Ready) return
-    let dirty = false
-    for (const raw of rawTasks) {
-      if (shouldSkipForPendingMagnetMetadata(raw, magnetTracker)) {
-        continue
-      }
-      // A remove/GID swap can complete after this poll's RPC captured the old
-      // row but before reconciliation runs. Do not reinterpret that explicitly
-      // retired ownership as a brand-new aria2 orphan.
-      if (taskManager.isEngineTaskIdRetired(raw.gid)) {
-        continue
-      }
-
-      const translated = translateRawToTask(raw)
-      if (await completedEngineTaskCleanup.observe(translated)) {
-        dirty = true
-        continue
-      }
-      const existing = taskManager.getByEngineTaskId(raw.gid)
-      if (existing) {
-        const merged = mergeEngineTask(existing, translated)
-        // No observable delta: nothing to store, nothing to publish. This
-        // gate (mirroring the desktop shell) is what keeps an idle server
-        // from broadcasting the full snapshot every poll tick.
-        if (!hasEngineTaskDelta(existing, merged)) continue
-        // A poll-detected transition into Completed/Error is committed
-        // through the occurrence-aware durable path (task row + occurrence
-        // row, one transaction) — this loop otherwise never persists a
-        // task durably at all, so this is the only durable write for this
-        // transition, not a replacement for a batch save. Awaited inline
-        // and published only on success: a terminal status that reached
-        // clients without its row on disk would revert on the next restart
-        // with no occurrence ever recorded. Terminal-vs-not is owned by
-        // commitPolledTerminalTransition itself — a non-terminal change
-        // comes back as 'not-terminal' with nothing written.
-        const outcome =
-          existing.status !== merged.status
-            ? await commitPolledTerminalTransition(existing.status, merged, {
-                persistTaskWithOccurrence,
-                occurrenceDispatcher,
-                publish: (task) => taskManager.set(task.id, task),
-                runTaskMutation: (taskIds, operation) =>
-                  taskInspectorActivityRuntime.runTaskMutation(
-                    taskIds,
-                    operation
-                  ),
-                log,
-              })
-            : 'not-terminal'
-        // Nothing was published and nothing is durable: leave the prior
-        // in-memory state alone so the next poll retries.
-        if (outcome === 'persist-failed') continue
-        if (outcome !== 'published') taskManager.set(existing.id, merged)
-        dirty = true
-      } else {
-        const id = newTaskId()
-        const discoveredTask: DownloadTask = { ...translated, id }
-        try {
-          await taskInspectorActivityRuntime.parentTaskCreated(
-            discoveredTask,
-            () => persistTask(discoveredTask)
-          )
-        } catch (err) {
-          // Persistence rejected before publication. The next poll can retry
-          // adoption without exposing a task whose Activity parent is absent.
-          log.warn(
-            { err, gid: raw.gid, taskId: id },
-            'engine task adoption failed'
-          )
-          continue
-        }
-        taskManager.set(id, discoveredTask)
-        log.info(
-          { gid: raw.gid, taskId: id, name: translated.name },
-          'new task discovered from engine'
+  const handlePolledTasks = createPolledTasksHandler({
+    supervisor,
+    rpcClient,
+    taskManager,
+    sessionManager,
+    occurrenceDispatcher,
+    persistTask,
+    persistTaskWithOccurrence,
+    publishTaskUpdate,
+    log,
+    retireMetadataGid: (gid) => {
+      void adapter.removeDownloadResult(gid).catch((err: unknown) => {
+        log.warn(
+          { err, gid },
+          'failed to remove followed magnet metadata result'
         )
-        dirty = true
-      }
-    }
-    // Publish the FULL task snapshot (matching the desktop + every other
-    // core site; the publisher snapshots getAll() at flush time). The MDXP
-    // SSE firehose derives $/task/* per task from this array; a payload-less
-    // emit would silently drop the per-task stream.
-    const tasks = taskManager.getAll()
-    if (source === 'authoritative-poll') {
-      await taskInspectorActivityRuntime.recordAuthoritativeReconnectAnchors(
-        tasks
-      )
-    }
-    taskInspectorActivityRuntime.recordSamples(tasks)
-    if (dirty) publishTaskUpdate()
-  }
+      })
+    },
+    shouldSkipRawTask: (raw) =>
+      mediaRuntime.isSegmentTask(raw) ||
+      shouldSkipForPendingMagnetMetadata(raw, magnetTracker),
+    observeCompletedCleanup: (translated) =>
+      completedEngineTaskCleanup.observe(translated),
+    runTaskMutation: (taskIds, operation) =>
+      taskInspectorActivityRuntime.runTaskMutation(taskIds, operation),
+    createParent,
+    recordAuthoritativeReconnectAnchors: (tasks) =>
+      taskInspectorActivityRuntime.recordAuthoritativeReconnectAnchors(tasks),
+    recordSamples: (tasks) => taskInspectorActivityRuntime.recordSamples(tasks),
+  })
 
   const pollingScheduler = new PollingScheduler(
     rpcClient,
@@ -1018,9 +1114,7 @@ async function main() {
   }
 
   // ─── Task lifecycle helpers ───────────────────────────────────
-  const finalNamePicker = new FinalNamePickerImpl({
-    exists: pathExists,
-  })
+  const finalNamePicker = new FinalNamePickerImpl()
   const torrentMetaStore = new TorrentMetaStoreImpl(
     runtimeDirectories.torrentsDir
   )
@@ -1030,10 +1124,54 @@ async function main() {
   await mediaMetaStore
     .pruneOrphans(db.getAllTasks().map(({ task }) => task.motrixId))
     .catch((err) => log.warn({ err }, 'Media metadata recovery failed'))
+  const nasFileRemover = nasFiles
+    ? new NasFileRemover(
+        nasFiles,
+        downloadPathPolicy,
+        finalizeFilesystemAdapter,
+        path.join(platform.userDataDir, 'nas-removals')
+      )
+    : undefined
   const fileCleanupService = new FileCleanupServiceImpl({
     async removePathRecursive(absPath: string): Promise<void> {
-      await fs.rm(absPath, { recursive: true, force: true })
+      if (nasFileRemover) await nasFileRemover.remove(absPath)
+      else await fs.rm(absPath, { recursive: true, force: true })
     },
+  })
+  const fileCleanupForTask = nasFileRemover
+    ? (task: DownloadTask) =>
+        new FileCleanupServiceImpl({
+          removePathRecursive: (file) =>
+            nasFileRemover.remove(
+              file,
+              dsmTaskFiles
+                ? (selected) =>
+                    dsmTaskFiles.removalIdentity(task, file, selected)
+                : undefined,
+              task.kind === TaskKind.Direct ? 'file' : 'fileOrDirectory'
+            ),
+        })
+    : undefined
+  // 注入运行期引擎与种子元数据查询能力，用于校验群晖 DSM 上未完成任务的合法删文件归属
+  dsmTaskFiles?.setRuntimeDeps({
+    getEngineTask: async (gid) => {
+      if (!gid || supervisor.getState() !== EngineState.Ready) return null
+      try {
+        const raw = await rpcClient.tellStatus(gid, [
+          'dir',
+          'files',
+          'infoHash',
+        ])
+        return {
+          dir: raw.dir,
+          files: raw.files.map((file) => file.path).filter(Boolean),
+          infoHash: raw.infoHash || undefined,
+        }
+      } catch {
+        return null
+      }
+    },
+    readTorrentMeta: (metaPath) => torrentMetaStore.read(metaPath),
   })
   const torrentParser = new TorrentParser()
   const magnetTracker = new MagnetTracker(
@@ -1048,7 +1186,7 @@ async function main() {
       publishTaskUpdate,
       publishTaskUpdateNow,
       parentTaskCreated: (task, persistParent) =>
-        taskInspectorActivityRuntime.parentTaskCreated(task, persistParent),
+        createParent(task, persistParent),
       recordTransition: (input) =>
         taskInspectorActivityRuntime.recordTransition(input),
       deleteParentTask: (taskId, deleteParent) =>
@@ -1073,6 +1211,7 @@ async function main() {
     store: db,
     emit: eventBus.emit.bind(eventBus),
     log,
+    getHiddenKinds: () => getHiddenNotificationKinds(settingsManager.getApp()),
   })
 
   // Auto DNS fallback: constructed here so the command context can reset
@@ -1121,21 +1260,159 @@ async function main() {
   )
 
   // ─── HTTP App ─────────────────────────────────────────────────
-  const serverDirectoryService = new ServerDirectoryService(downloadPathPolicy)
+  const serverDirectoryService = new ServerDirectoryService(
+    downloadPathPolicy,
+    undefined,
+    undefined,
+    nasFiles
+      ? (file) => nasFiles.authorizeFile(file, downloadPathPolicy)
+      : undefined
+  )
+  const updateService = new ServerUpdateService({
+    eventBus,
+    currentVersion: appVersion,
+    channel: settingsManager.getApp().updateChannel,
+  })
+  const pageTransfers = createPageTransfers({
+    mediaMetaStore,
+    taskManager,
+    eventBus,
+    publishTaskUpdate,
+    publishTaskUpdateNow,
+    activityRecorder: taskActivityService,
+    resolveFfmpegBinaryPath: mediaRuntime.resolveFfmpegBinaryPath,
+    pickName: (dir, name) => finalNamePicker.pick(dir, name),
+    persist: persistTask,
+    persistTaskWithOccurrence,
+    occurrenceDispatcher,
+    parentTaskCreated: createParent,
+    recordTransition: (input) =>
+      taskInspectorActivityRuntime.recordTransition(input),
+    runTaskMutation: (ids, fn) =>
+      taskInspectorActivityRuntime.runTaskMutation(ids, fn),
+    segmentAria2: mediaRuntime.segmentAria2,
+    tmpRoot: mediaRuntime.tmpRoot,
+  })
+  const pageResolver = createShellYtdlpResolver({
+    getMediaSettings: () => ({
+      ...settingsManager.getMedia(),
+      ytdlpBinaryPath: '',
+    }),
+    getProxySettings: () => settingsManager.getProxy(),
+    isMuxAvailable: mediaRuntime.ffmpegAvailable,
+    describeFailure: (reason) =>
+      reason === 'disabled'
+        ? 'errors.task.create.mediaExtractionDisabled'
+        : `errors.task.create.mediaExtractionFailed/${reason}`,
+  })
+  const nasAccounts =
+    dsmAccounts ??
+    (fnos?.accountSocketPath
+      ? new FnosAccountAuthority(fnos.accountSocketPath)
+      : undefined)
+  let createSelectedTask!: (
+    req: import('@shared/schemas/add-task').TaskCreateRequest
+  ) => Promise<TaskCreateCommandResult>
+  const selections = new MediaSelectionQueue({
+    records: new MediaSelectionRecords(
+      db,
+      taskManager,
+      publishTaskUpdate,
+      pluginCapHost.secrets
+    ),
+    events: eventBus,
+    userDataDir: platform.userDataDir,
+    tool: pageResolver,
+    owner: () => {
+      const u = currentNasUser()
+      return u
+        ? JSON.stringify([
+            u.platform,
+            u.userId,
+            u.username,
+            u.accountRevision ?? null,
+          ])
+        : ''
+    },
+    ...(nasAccounts
+      ? {
+          resumeOwner: async (
+            owner: string,
+            operation: () => Promise<void>
+          ) => {
+            const [platform, userId, username, revision] = JSON.parse(owner)
+            const expected = nasIdentitySchema.parse({
+              platform,
+              userId,
+              username,
+              administrator: false,
+              accountRevision: revision ?? undefined,
+            })
+            const current = await nasAccounts.resolve(
+              expected,
+              AbortSignal.timeout(5000)
+            )
+            if (
+              !current ||
+              current.platform !== expected.platform ||
+              current.userId !== expected.userId ||
+              current.username !== expected.username ||
+              current.accountRevision !== expected.accountRevision
+            )
+              throw new Error('Account unavailable')
+            return runAsNasUser(current, operation)
+          },
+        }
+      : {}),
+    validateRoute: (proxy) => {
+      if (
+        proxy?.trim() &&
+        appliedDownloadProxyPolicy.snapshot()?.noProxy !== ''
+      )
+        throw new Error('proxy')
+    },
+    settings: () => settingsManager.getMedia(),
+    task: (id) => taskManager.getById(id),
+    directory: (dir) => downloadPathPolicy.prepareSaveDir(dir),
+    create: (req) => createSelectedTask(req),
+    runTaskMutation: (ids, operation) =>
+      taskInspectorActivityRuntime.runTaskMutation(ids, operation),
+    changed: () => eventBus.emit(Events.MediaSelectionChanged),
+  })
   const commandHandlers = buildServerCommandHandlers({
+    bindMediaCreate: (fn) => {
+      createSelectedTask = fn
+    },
+    pageResolver,
+    pageTransfers,
+    mediaSelections: selections,
+    updateService,
+    userDataDir: platform.userDataDir,
+    trackAsyncWork: (operation) => shellAsyncWork.run(operation),
+    authorizeOutputWrite: nasTaskAccess?.authorizeOutputWrite,
+    authorizeTaskWrite: nasTaskAccess?.authorizeWrite,
+    authorizeTaskRemoval: nasTaskAccess?.authorizeRemoval,
+    btStorageRuntime: durableFinalizeRuntime,
+    authorizeRecheck: dsmTaskFiles?.checkDirectory.bind(dsmTaskFiles),
+    prepareStorageBinding:
+      dsmTaskFiles?.prepareStorageBinding.bind(dsmTaskFiles),
+    persistBtStorage: (task, source, target) =>
+      sessionManager.persistBtStorage(task, source, target),
+    operationService: pluginRuntime.operations,
     mediaMetaStore,
     serverDirectoryService,
     supervisor,
     settingsManager,
+    applyLocale: enqueueLocaleUpdate,
     geoipManager: activeGeoipManager,
     dnsFallback: dnsFallbackConsumer,
     bindTaskRetry: (fn) => {
       dnsFallbackRetry = fn
     },
-    recoverFinalization: async (taskId) => {
+    recoverFinalization: async (taskId, sha256) => {
       if (!recoveryService) throw new Error('Task recovery is not ready')
       try {
-        const report = await recoveryService.recoverTaskById(taskId)
+        const report = await recoveryService.recoverTaskById(taskId, sha256)
         if (report.errors.length > 0) throw new Error(report.errors[0].issue)
       } finally {
         publishTaskUpdateNow()
@@ -1145,10 +1422,14 @@ async function main() {
     adapter,
     trackerManager,
     bridgeControl: bridgeManager,
+    getMediaSegmentGids: (taskId) =>
+      pageTransfers.coordinator.getActiveSegmentGids(taskId),
+    cancelMedia: (taskId) => pageTransfers.coordinator.cancel(taskId),
     aria2BinaryPath: platform.aria2BinaryPath,
     finalNamePicker,
     torrentMetaStore,
     taskManager,
+    fileCleanupForTask,
     fileCleanupService,
     eventBus,
     proxyApplier,
@@ -1181,7 +1462,7 @@ async function main() {
     runTaskMutation: (taskIds, operation) =>
       taskInspectorActivityRuntime.runTaskMutation(taskIds, operation),
     parentTaskCreated: (task, persistParent) =>
-      taskInspectorActivityRuntime.parentTaskCreated(task, persistParent),
+      createParent(task, persistParent),
     publishTaskUpdate,
     publishTaskUpdateNow,
     downloadPathPolicy,
@@ -1201,11 +1482,19 @@ async function main() {
   })
   shutdownActions.drainMagnet = async () => {
     await Promise.all([
+      selections.stopAndDrain(),
+      pageTransfers.coordinator.stopAndDrain(),
       selectionTimeout.stopAndDrain(),
       magnetTracker.stopAndDrain(),
     ])
   }
   const queryHandlers = buildServerQueryHandlers({
+    detectYtdlp: () => {
+      pageResolver.invalidate()
+      return pageResolver.location()
+    },
+    updateService,
+    getResolvedLanguage: () => hostLanguage,
     mediaMetaStore,
     serverDirectoryService,
     taskManager,
@@ -1220,6 +1509,7 @@ async function main() {
     geoipManager: activeGeoipManager,
     trackerManager,
     engineAdapter: adapter,
+    appliedDownloadProxyPolicy,
     motrixDatabase: db,
     notificationCenter,
     pluginRegistry,
@@ -1234,10 +1524,6 @@ async function main() {
     environment: process.env,
   })
 
-  const rendererDir =
-    process.env.MOTRIX_RENDERER_DIR ??
-    path.resolve(serverDir, '..', 'renderer-web')
-
   // Operator (control-plane) secret — provisioned INDEPENDENTLY of the
   // (non-fatal) MDXP bridge so a bridge bootstrap failure can never lock the web
   // UI behind an unrecoverable in-memory token (Spec 9 / F1). Distinct from the
@@ -1251,28 +1537,75 @@ async function main() {
     'operator token provisioned'
   )
 
+  const remoteExtensionConfig = parseRemoteExtensionConfig(process.env, {
+    requireWebOperator: nas !== undefined,
+  })
+  let nasClientGateway:
+    | Awaited<ReturnType<typeof listenNasClientGateway>>
+    | undefined
   const app = await createApp({
+    torrentCreator: {
+      policy: downloadPathPolicy,
+      authorizeFile: nasFiles
+        ? (file) => nasFiles.authorizeFile(file, downloadPathPolicy)
+        : undefined,
+      createTask: async (request) =>
+        (await createTask(request)) as TaskCreateCommandResult,
+    },
+    getHiddenNotificationKinds: () =>
+      getHiddenNotificationKinds(settingsManager.getApp()),
+    clientPairing: {
+      cli: !nas || nasAccounts !== undefined,
+      extension:
+        (!nas || nasAccounts !== undefined) &&
+        remoteExtensionConfig.status === 'enabled',
+    },
+    basePath: process.env.MOTRIX_WEB_BASE_PATH,
+    fnosGateway: fnos
+      ? {
+          ...fnos,
+          clientListenerState() {
+            if (!settingsManager.getApp().browserBridgeEnabled)
+              return 'disabled'
+            return bridgeManager.current ? 'listening' : 'unavailable'
+          },
+        }
+      : undefined,
+    nasGateway:
+      synology && dsmAccounts
+        ? synologyGateway(synology.socketPath, dsmAccounts)
+        : undefined,
+    remoteExtensionConfig,
     torrentBodyLimitBytes,
-    commandHandlers,
-    queryHandlers,
+    commandHandlers: { ...commandHandlers, ...nasSettings?.commandHandlers },
+    queryHandlers: { ...queryHandlers, ...nasSettings?.queryHandlers },
     bridgeCommandHandlers: bridgeManager.bridgeCommandHandlers,
     bridgeQueryHandlers: bridgeManager.bridgeQueryHandlers,
     eventBus,
     pluginLogSource: pluginCapHost,
     rendererDir,
-    operatorAuth: {
-      operatorToken: operator.token,
-      publicUrl: process.env.MOTRIX_PUBLIC_URL,
-      onEventSocketRejected: (detail) =>
-        log.warn(detail, 'operator event connection rejected'),
-    },
-    healthCheck: () =>
-      serverHealthSnapshot({
+    operatorAuth: nas
+      ? undefined
+      : {
+          operatorToken: operator.token,
+          tokenSource: operator.source,
+          persistToken: operator.path
+            ? (token) => persistOperatorToken(operator.path as string, token)
+            : undefined,
+          publicUrl: process.env.MOTRIX_PUBLIC_URL,
+          onEventSocketRejected: (detail) =>
+            log.warn(detail, 'operator event connection rejected'),
+        },
+    healthCheck: () => ({
+      ...serverHealthSnapshot({
         accepting: shellAsyncWork.isAccepting(),
         engine: supervisor.getStatus(),
       }),
+      ...(dsmAuthority ? { nasAuthority: dsmAuthority } : {}),
+    }),
   })
   shutdownActions.closeIngress = async () => {
+    await nasClientGateway?.close()
     pluginUploadStore.dispose()
     await app.close()
   }
@@ -1283,6 +1616,19 @@ async function main() {
   }
 
   registerPluginUploadRoute(app, pluginUploadStore)
+  if (synology && nasFiles)
+    registerNasFileRoutes(app, {
+      files: nasFiles,
+      policy: downloadPathPolicy,
+      getTask: (id) => taskManager.getById(id),
+      webBasePath: '/motrix',
+      fileManagerUrl: synologyFileStationUrl,
+      outputIdentity: dsmTaskFiles?.outputIdentity.bind(dsmTaskFiles),
+    })
+  if (fnos && nasFiles)
+    registerFnosRoutes(app, nasFiles, downloadPathPolicy, (id) =>
+      taskManager.getById(id)
+    )
   registerServerDiagnosticsRoute(app, async () => ({
     generatedAt: Date.now(),
     health: serverHealthSnapshot({
@@ -1325,6 +1671,11 @@ async function main() {
   }))
 
   registerTasksBulkRoutes(app, {
+    resumeAll: nasFiles
+      ? async () => {
+          await commandHandlers[Commands.ResumeAllTasks]?.()
+        }
+      : undefined,
     taskManager,
     adapter,
     eventBus,
@@ -1398,6 +1749,9 @@ async function main() {
       log.warn({ err }, 'initial proxy apply failed')
     }
     if (!shellAsyncWork.isAccepting()) return
+    if (settingsManager.getApp().checkForUpdatesOnLaunch) {
+      runShellAsyncWork('automatic update check', () => updateService.check())
+    }
     runShellAsyncWork('tracker manager init', async () => {
       try {
         await trackerManager.init()
@@ -1425,43 +1779,9 @@ async function main() {
     // itself was constructed earlier (Task 14 needs it in
     // buildServerCommandHandlers/buildServerQueryHandlers, built before
     // startServer() runs) — reused here via closure.
-    registerEngineFailureSubscriber({
-      motrixDb: db,
-      eventBus,
-      notificationCenter,
-      log,
-    })
-    registerEngineCompatibilitySubscriber({
-      eventBus,
-      notificationCenter,
-      log,
-    })
-
-    // Discrete lifecycle transitions (including terminal media states) must be
-    // durable before their coordinator resolves. save() is a serialized,
-    // rejecting hard barrier, matching the Electron shell contract.
-    // Reads live `EngineSettings` so user changes via the Settings UI
-    // are honored on every reseed (per-finalize, not memoized). Units
-    // match aria2's RPC contract: `seedTime` is minutes, `seedRatio` is
-    // a unit-less share ratio.
-    const buildFinalizeDeps = () => ({
-      taskManager: {
-        getById: (id: string) => taskManager.getById(id),
-        getAll: () => taskManager.getAll(),
-        set: (id: string, task: DownloadTask) => taskManager.set(id, task),
-        setReservedEngineTaskOwner: (
-          id: string,
-          task: DownloadTask,
-          engineTaskId: string
-        ) => taskManager.setReservedEngineTaskOwner(id, task, engineTaskId),
-        reserveEngineTaskId: (engineTaskId: string) =>
-          taskManager.reserveEngineTaskId(engineTaskId),
-        releaseEngineTaskIdReservation: (engineTaskId: string) =>
-          taskManager.releaseEngineTaskIdReservation(engineTaskId),
-        retireEngineTaskIdReservation: (engineTaskId: string) =>
-          taskManager.retireEngineTaskIdReservation(engineTaskId),
-        persist: persistTask,
-      },
+    const buildFinalizeDeps = createFinalizeDepsFactory({
+      taskManager,
+      persistTask,
       persistTaskWithOccurrence,
       occurrenceDispatcher,
       publishTaskUpdate,
@@ -1476,70 +1796,46 @@ async function main() {
         },
       },
       torrentMetaStore,
-      settings: {
-        get: () => {
-          const engine = settingsManager.getEngine()
-          return {
-            bt: { seedTime: engine.seedTime, seedRatio: engine.seedRatio },
-          }
-        },
-      },
+      authorizeDirectoryForTask:
+        dsmTaskFiles?.checkDirectory.bind(dsmTaskFiles),
+      recordInPlaceOutput: dsmTaskFiles?.recordOutput.bind(dsmTaskFiles),
+      removeTaskOutput:
+        dsmTaskFiles && nasFileRemover
+          ? (task: DownloadTask, file: string) =>
+              nasFileRemover.remove(file, (selected) =>
+                dsmTaskFiles.removalIdentity(task, file, selected)
+              )
+          : undefined,
+      settingsManager,
       eventBus,
-      activityRecorder: taskActivityService,
-      orchestrator: hookOrchestrator,
-      auditLog: hookAuditLog,
+      getActivityRecorder: () => taskActivityService,
+      getHookRuntime: () => ({
+        orchestrator: hookOrchestrator,
+        auditLog: hookAuditLog,
+        pluginHookRuntime,
+        durableFinalizeRuntime,
+      }),
       recordTransition: (input: RuntimeTransitionInput) =>
         taskInspectorActivityRuntime.recordTransition(input),
-      runTaskMutation: <T>(
-        taskIds: readonly string[],
-        operation: () => Promise<T>
-      ) => taskInspectorActivityRuntime.runTaskMutation(taskIds, operation),
+      runTaskMutation: (taskIds, operation) =>
+        taskInspectorActivityRuntime.runTaskMutation(taskIds, operation),
       log,
       finalNamePicker,
-      commitFinalizedArtifact: async (input: FinalizeArtifactCommitRequest) => {
-        const post =
-          input.occurrence?.type === 'terminal'
-            ? await pluginHookRuntime.prepareTerminal(
-                input.task,
-                input.occurrence
-              )
-            : { postDeliveries: [], beforeCommit: () => undefined }
-        await durableFinalizeRuntime.commit({
-          ...input,
-          postDeliveries: post.postDeliveries,
-          beforeCommit: post.beforeCommit,
-        })
-      },
     })
 
     const pluginStartup = new PluginRuntimeStartupCoordinator()
     try {
-      // ─── occurrence consumer registration ─────────────────
-      // Runs BEFORE restore()/recoverOnStartup(): both of those commit
-      // terminal occurrences of their own, and an occurrence dispatched
-      // with no consumer registered stays undispatched (see
-      // OccurrenceDispatcher). Registering first lets those land live
-      // instead of waiting a restart.
-      occurrenceDispatcher.register('task-inspector-activity-timeline', (occ) =>
-        taskInspectorActivityRuntime.recordOccurrence(occ)
-      )
-      const failureLogConsumer = createFailureLogConsumer(log)
-      occurrenceDispatcher.register(
-        failureLogConsumer.name,
-        failureLogConsumer.consume
-      )
-      const notificationConsumer = createNotificationOccurrenceConsumer({
-        center: notificationCenter,
-        getTaskName: (id) => taskManager.getById(id)?.name ?? null,
+      registerCoreRuntimeSubscribers({
+        motrixDb: db,
+        eventBus,
+        notificationCenter,
+        occurrenceDispatcher,
+        taskManager,
+        log,
+        recordInspectorOccurrence: (occ) =>
+          taskInspectorActivityRuntime.recordOccurrence(occ),
+        dnsFallbackConsumer,
       })
-      occurrenceDispatcher.register(
-        notificationConsumer.name,
-        notificationConsumer.consume
-      )
-      occurrenceDispatcher.register(
-        dnsFallbackConsumer.name,
-        dnsFallbackConsumer.consume
-      )
 
       await pluginStartup.recoverFinalize(() =>
         durableFinalizeRuntime.recoverAll()
@@ -1568,27 +1864,21 @@ async function main() {
       // Startup recovery: replay intent markers before polling/events
       // open so the renderer observes a self-healed state. See design
       // spec §6.6.
-      recoveryService = new TaskRecoveryServiceImpl({
-        taskManager: {
-          getAll: () => taskManager.getAll(),
-          set: (id: string, task: DownloadTask) => taskManager.set(id, task),
-          persist: persistTask,
-        },
+      recoveryService = createCoreRecoveryService({
+        hasPendingFinalization: (taskId) =>
+          durableFinalizeRuntime.hasPendingFinalization(taskId),
+        taskManager,
+        persistTask,
         persistTaskWithOccurrence,
         occurrenceDispatcher,
         db,
-        adapter: {
-          listActiveAndWaiting: () => adapter.listActiveAndWaiting(),
-        },
-        fs: defaultRecoveryFs,
-        finalizeTask: (taskId) => finalizeTask(taskId, buildFinalizeDeps()),
+        adapter,
+        buildFinalizeDeps,
         activityRecorder: taskActivityService,
         recordTransition: (input: RuntimeTransitionInput) =>
           taskInspectorActivityRuntime.recordTransition(input),
-        runTaskMutation: <T>(
-          taskIds: readonly string[],
-          operation: () => Promise<T>
-        ) => taskInspectorActivityRuntime.runTaskMutation(taskIds, operation),
+        runTaskMutation: (taskIds, operation) =>
+          taskInspectorActivityRuntime.runTaskMutation(taskIds, operation),
         log,
       })
 
@@ -1633,63 +1923,19 @@ async function main() {
 
       pluginStartup.openProducers(() => {
         selectionTimeout.start()
-        adapter.onBtDownloadComplete((engineTaskId) => {
-          runShellAsyncWork('BT finalize', async () => {
-            const task = taskManager.getByEngineTaskId(engineTaskId)
-            if (!task) return
-            if (shouldSkipEngineCompletionFinalize(task)) return
-            try {
-              await finalizeTask(task.id, buildFinalizeDeps())
-            } catch (err) {
-              log.error({ err, taskId: task.id }, 'finalizeTask failed (BT)')
-            }
-          })
+        selections.start()
+        const unsubs = bindEngineCompletionAndPolling({
+          adapter,
+          rpcClient,
+          pollingScheduler,
+          taskManager,
+          buildFinalizeDeps,
+          runShellAsyncWork,
+          log,
         })
-
-        adapter.onDownloadComplete((engineTaskId) => {
-          runShellAsyncWork('HTTP finalize', async () => {
-            const task = taskManager.getByEngineTaskId(engineTaskId)
-            if (!task) return
-            if (task.type !== TaskType.Http && task.type !== TaskType.Ftp) {
-              return
-            }
-            if (shouldSkipEngineCompletionFinalize(task)) return
-            try {
-              await finalizeTask(task.id, buildFinalizeDeps())
-            } catch (err) {
-              log.error({ err, taskId: task.id }, 'finalizeTask failed (HTTP)')
-            }
-          })
-        })
+        pollingNotificationUnsubscribers.push(...unsubs)
 
         sessionManager.startAutoSave(engineSettings.sessionSaveInterval * 1000)
-
-        pollingNotificationUnsubscribers.push(
-          rpcClient.onDownloadStart((event) => {
-            pollingScheduler.handleNotification('aria2.onDownloadStart', event)
-          }),
-          rpcClient.onDownloadPause((event) => {
-            pollingScheduler.handleNotification('aria2.onDownloadPause', event)
-          }),
-          rpcClient.onDownloadComplete((event) => {
-            pollingScheduler.handleNotification(
-              'aria2.onDownloadComplete',
-              event
-            )
-          }),
-          rpcClient.onDownloadStop((event) => {
-            pollingScheduler.handleNotification('aria2.onDownloadStop', event)
-          }),
-          rpcClient.onDownloadError((event) => {
-            pollingScheduler.handleNotification('aria2.onDownloadError', event)
-          }),
-          rpcClient.onBtDownloadComplete((event) => {
-            pollingScheduler.handleNotification(
-              'aria2.onBtDownloadComplete',
-              event
-            )
-          })
-        )
 
         pollingScheduler.start()
       })
@@ -1704,7 +1950,16 @@ async function main() {
     // can observe an empty/partial TaskManager or a false TaskNotFound.
     const port = parseServerPort(process.env.PORT, 'PORT', 8080)
     try {
-      await app.listen({ port, host: '0.0.0.0' })
+      if (synology) {
+        await listenSynology(app, synology.socketPath)
+        nasClientGateway = await listenNasClientGateway({
+          socketPath: synology.clientSocketPath,
+          groupId: await dsmGatewayGroupId(),
+          currentPort: () => bridgeManager.current?.port,
+          extensionEnabled: () => remoteExtensionConfig.status === 'enabled',
+        })
+      } else if (fnos) await listenFnos(app, fnos.socketPath)
+      else await app.listen({ port, host: '0.0.0.0' })
     } catch (err) {
       if (!shellAsyncWork.isAccepting()) return
       throw err
@@ -1717,7 +1972,9 @@ async function main() {
       }
       return
     }
-    const serverUrl = `http://localhost:${port}`
+    const serverUrl = nas
+      ? `unix:${nas.socketPath}`
+      : `http://localhost:${port}`
     log.info({ port, url: serverUrl }, `server listening at ${serverUrl}`)
 
     let bridgeSetupStage:
@@ -1725,20 +1982,30 @@ async function main() {
       | 'bridge-data-lock'
       | 'trusted-extension-registry' = 'process-ownership'
     bridgeOwnershipSetup = (async () => {
-      bridgeDataDirLockRecoveryAuthority =
-        await establishServerProcessOwnershipAuthority({
+      if (nas) {
+        const authority = await establishLinuxServerProcessOwnershipAuthority({
           userDataDir: platform.userDataDir,
-          port,
-          assertControlPlaneOwnership: () => {
-            if (!app.server.listening) return false
-            const address = app.server.address()
-            return (
-              typeof address === 'object' &&
-              address !== null &&
-              address.port === port
-            )
-          },
+          assertControlPlaneOwnership: () =>
+            app.server.listening && app.server.address() === nas.socketPath,
         })
+        bridgeDataDirLockRecoveryAuthority = authority
+        shutdownActions.releaseProcessOwnership = authority.release
+      } else {
+        bridgeDataDirLockRecoveryAuthority =
+          await establishServerProcessOwnershipAuthority({
+            userDataDir: platform.userDataDir,
+            port,
+            assertControlPlaneOwnership: () => {
+              if (!app.server.listening) return false
+              const address = app.server.address()
+              return (
+                typeof address === 'object' &&
+                address !== null &&
+                address.port === port
+              )
+            },
+          })
+      }
       bridgeSetupStage = 'bridge-data-lock'
       const dataDirLock = await acquireBridgeDataDirLock(bridgeDataDir, {
         recoverExisting: bridgeDataDirLockRecoveryAuthority,
@@ -1775,6 +2042,9 @@ async function main() {
     })
     await bridgeOwnershipSetup
     if (!shellAsyncWork.isAccepting()) return
+    // Older native packages have no protected account authority. Keep client
+    // ingress closed until the lifecycle launcher supplies that endpoint.
+    if (nas && !nasAccounts) return
 
     // ─── MDXP bridge (Spec 6) ─────────────────────────────────────
     // Agent-facing unary POST /mdxp + SSE GET /mdxp/events, on its OWN port
@@ -1783,10 +2053,15 @@ async function main() {
     // The manager keeps every bridge:* RPC registered while this factory owns
     // only the optional listener/runtime portion.
     bridgeRuntimeFactory = async (): Promise<ServerBridgeRuntime> => {
+      let receiver: BridgeReceiver | null = null
       const removeTaskDeps = {
+        discardMediaSelection: (id: string) => selections.discardTask(id),
+        authorizeTaskRemoval: nasTaskAccess?.authorizeRemoval,
+        cancelMedia: async (taskId: string) => receiver?.cancelMedia(taskId),
         taskManager,
         adapter,
         log,
+        fileCleanupForTask,
         fileCleanupService,
         mediaMetaStore,
         torrentMetaStore,
@@ -1826,8 +2101,7 @@ async function main() {
         parentTaskCreated: (
           task: DownloadTask,
           persistParent: () => void | Promise<void>
-        ) =>
-          taskInspectorActivityRuntime.parentTaskCreated(task, persistParent),
+        ) => createParent(task, persistParent),
         rollbackTaskCreation: (taskId: string) =>
           sessionManager.runExclusivePersistence(() =>
             taskInspectorActivityRuntime.deleteParentTask(taskId, () => {
@@ -1838,8 +2112,7 @@ async function main() {
           taskIds: readonly string[],
           operation: () => Promise<T>
         ) => taskInspectorActivityRuntime.runTaskMutation(taskIds, operation),
-        waitForEngineReady: () =>
-          supervisor.waitUntilReady(ENGINE_READY_TIMEOUT_MS),
+        waitForEngineReady: () => supervisor.waitUntilReady(),
         assertEngineReady: () => supervisor.assertReady(),
         prepareSaveDir: (requested: string) =>
           downloadPathPolicy.prepareSaveDir(requested),
@@ -1865,6 +2138,14 @@ async function main() {
           }),
       }
       const taskActionDeps = {
+        authorizeTaskWrite: nasTaskAccess?.authorizeWrite,
+        authorizeTaskRemoval: nasTaskAccess?.authorizeRemoval,
+        getMediaSegmentGids: (taskId: string) =>
+          receiver?.getMediaSegmentGids(taskId) ?? [],
+        onPauseRequested: (taskId: string) =>
+          trackerManager.noteTaskControl(taskId, true),
+        onResumeRequested: (taskId: string) =>
+          trackerManager.noteTaskControl(taskId, false),
         taskManager,
         adapter,
         eventBus,
@@ -1900,8 +2181,8 @@ async function main() {
         : fixedPort === 'auto'
           ? 16801
           : fixedPort
-      const mdxpHost = process.env.MOTRIX_MDXP_HOST ?? '127.0.0.1'
-      const remoteExtensionConfig = parseRemoteExtensionConfig(process.env)
+      const mdxpHost =
+        process.env.MOTRIX_MDXP_HOST ?? (nas ? '0.0.0.0' : '127.0.0.1')
       if (remoteExtensionConfig.status === 'invalid') {
         log.warn(
           {
@@ -1915,7 +2196,7 @@ async function main() {
         mdxpHost,
         publicUrl: process.env.MOTRIX_PUBLIC_URL,
       })
-      if (publicUrlWarning) {
+      if (publicUrlWarning && !nas) {
         log.warn(
           {
             reason: publicUrlWarning.reason,
@@ -1932,21 +2213,55 @@ async function main() {
       ) {
         throw new Error('Bridge data ownership is unavailable')
       }
+      const pairedTaskDeps = {
+        ...createTaskDeps,
+        ...createPairedDownloadPolicy(
+          () => settingsManager.getApp().defaultSaveDir,
+          downloadPathPolicy
+        ),
+      }
+      const downloadDirectories = createDownloadDirectories({
+        getSettings: () => settingsManager.getApp(),
+        authorizeDirectory: async (path) =>
+          (await downloadPathPolicy.authorizeDirectory(path)).canonicalPath,
+      })
       const candidateBridgeRuntime = await bootstrapBridgeForServer({
+        nasAccounts,
         userDataDir: platform.userDataDir,
         host: mdxpHost,
         port: mdxpPort,
         fixedPort,
         motrixVersion: appVersion,
+        ffmpegAvailable: mediaRuntime.ffmpegAvailable,
+        listMediaFormats: async (params, ctx) => {
+          const mux = await mediaRuntime.ffmpegAvailable()
+          ctx.requestSignal?.throwIfAborted()
+          return pageResolver.listFormats(
+            { url: params.url, audioExtractAvailable: mux, muxAvailable: mux },
+            ctx.requestSignal
+          )
+        },
         eventBus,
         bridgeDataDirLockRecoveryAuthority,
         bridgeDataDirLock: dataDirLock,
         remoteExtensionConfig,
         trustedExtensionRegistry,
         createExtensionReceiver: ({ bridgeBus }) =>
-          new BridgeReceiver({
+          (receiver = new BridgeReceiver({
+            resolveMedia: makeResolveMedia(
+              pluginRegistry,
+              pluginHost,
+              pageResolver.resolve,
+              'extension'
+            ),
             mediaMetaStore,
             getDefaultSaveDir: () => settingsManager.getApp().defaultSaveDir,
+            resolveSaveDir: downloadDirectories.resolveSelection,
+            recordDirectory: (path) =>
+              settingsManager.mutateDirectoryPreferences({
+                action: 'recordRecent',
+                path,
+              }),
             pickName: (saveDir, desired) =>
               finalNamePicker.pick(saveDir, desired),
             createTask: (request, _deps, options) =>
@@ -1959,46 +2274,53 @@ async function main() {
                 removeTaskDeps
               )
             },
-            submitMagnetForFileSelection: (uri, saveDir, sourceMeta) =>
-              magnetTracker.submit(uri, saveDir, {
-                source: 'bridge',
-                sourceMeta,
-              }),
+            submitMagnetForFileSelection: async (uri, saveDir, sourceMeta) =>
+              magnetTracker.submit(
+                uri,
+                await downloadPathPolicy.prepareSaveDir(saveDir),
+                {
+                  source: 'bridge',
+                  sourceMeta,
+                }
+              ),
             isMagnetFileSelectionEnabled: () =>
               settingsManager.getApp().magnetFileSelection,
             eventBus,
             bridgeBus,
             localize: (code) => code,
-            // The Server currently advertises direct selection only. Keeping
-            // media disabled here makes that capability statement executable,
-            // while direct/magnet submissions reuse the same validated paths
-            // and cookie/header hygiene as Desktop.
             ffmpegBinaryPath: null,
+            resolveFfmpegBinaryPath: mediaRuntime.resolveFfmpegBinaryPath,
             publishTaskUpdate,
             publishTaskUpdateNow,
             taskManager,
             activityRecorder: taskActivityService,
-            segmentAria2: new Aria2SegmentClient(rpcClient, adapter),
-            tmpRoot: runtimeDirectories.tempDir,
+            segmentAria2: mediaRuntime.segmentAria2,
+            tmpRoot: mediaRuntime.tmpRoot,
+            sharedMedia: pageTransfers,
             persistTask,
             persistTaskWithOccurrence,
             occurrenceDispatcher,
             parentTaskCreated: (task, persistParent) =>
-              taskInspectorActivityRuntime.parentTaskCreated(
-                task,
-                persistParent
-              ),
+              createParent(task, persistParent),
             recordTransition: (input) =>
               taskInspectorActivityRuntime.recordTransition(input),
             runTaskMutation: (taskIds, operation) =>
               taskInspectorActivityRuntime.runTaskMutation(taskIds, operation),
-            waitForReady: () =>
-              supervisor.waitUntilReady(ENGINE_READY_TIMEOUT_MS),
-          }),
+            waitForReady: () => supervisor.waitUntilReady(),
+          })),
         // The web approval UI is a separate (Fastify) service; the operator points
         // device-code clients at it via MOTRIX_PUBLIC_URL. Unset → no URL printed.
-        verificationUri: process.env.MOTRIX_PUBLIC_URL,
-        readHandlerDeps: { taskManager, statsAggregator, supervisor },
+        verificationUri: nas
+          ? remoteExtensionConfig.status === 'enabled'
+            ? remoteExtensionConfig.publicOperatorBaseUrl
+            : undefined
+          : process.env.MOTRIX_PUBLIC_URL,
+        readHandlerDeps: {
+          taskManager,
+          statsAggregator,
+          supervisor,
+          getDownloadDirectories: downloadDirectories.list,
+        },
         writeHandlerDeps: {
           taskManager,
           pauseTask: (taskId) => pauseTaskAction(taskId, taskActionDeps),
@@ -2009,7 +2331,11 @@ async function main() {
               { deleteWithFiles: deleteFiles },
               removeTaskDeps
             ),
-          createTask: (req) => handleCreateTask(req, createTaskDeps),
+          createTask: (req, credential) =>
+            handleCreateTask(
+              req,
+              credential === 'local' ? createTaskDeps : pairedTaskDeps
+            ),
           parseTorrentFileCount: async (base64) =>
             (await torrentParser.parse(base64)).files.length,
         },

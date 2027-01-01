@@ -1,4 +1,14 @@
+import type { MotrixIcon } from '@renderer/components/icons'
+import {
+  DashboardIcon,
+  DownloadLibraryIcon,
+  MigrationIcon,
+  PluginIcon,
+  SettingsIcon,
+  TrackerIcon,
+} from '@renderer/components/icons'
 import { NotificationsNavItem } from '@renderer/components/notification-center/notifications-nav-item'
+import { useDirection } from '@renderer/components/ui/direction'
 import {
   Sidebar,
   SidebarContent,
@@ -10,41 +20,64 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarSeparator,
+  useSidebar,
 } from '@renderer/components/ui/sidebar'
-import type { LucideIcon } from 'lucide-react'
-import {
-  Download,
-  LayoutDashboard,
-  RadioTower,
-  Settings,
-  ToyBrick,
-} from 'lucide-react'
+import { useLegacyImportNavigation } from '@renderer/features/legacy-import/use-legacy-import-navigation'
+import { LEGACY_MIGRATION_ROUTE } from '@shared/lib/legacy-import-navigation'
+import { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
-import { NavLink } from 'react-router'
+import { NavLink, useLocation } from 'react-router'
 
 interface NavItem {
   to: string
-  icon: LucideIcon
+  icon: MotrixIcon
   labelKey: string
   end?: boolean
 }
 
 const NAV_ITEMS: readonly NavItem[] = [
-  { to: '/', icon: LayoutDashboard, labelKey: 'nav.dashboard', end: true },
-  { to: '/downloads', icon: Download, labelKey: 'nav.downloads' },
-  { to: '/trackers', icon: RadioTower, labelKey: 'nav.trackers' },
-  { to: '/plugins', icon: ToyBrick, labelKey: 'nav.plugins' },
+  { to: '/', icon: DashboardIcon, labelKey: 'nav.dashboard', end: true },
+  { to: '/downloads', icon: DownloadLibraryIcon, labelKey: 'nav.downloads' },
+  { to: '/trackers', icon: TrackerIcon, labelKey: 'nav.trackers' },
+  { to: '/plugins', icon: PluginIcon, labelKey: 'nav.plugins' },
 ] as const
 
 const FOOTER_NAV_ITEMS: readonly NavItem[] = [
-  { to: '/settings', icon: Settings, labelKey: 'nav.settings' },
+  { to: '/settings', icon: SettingsIcon, labelKey: 'nav.settings' },
 ] as const
 
 export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   const { t } = useTranslation()
+  const direction = useDirection()
+  const { visible } = useLegacyImportNavigation()
+  const { setOpenMobile } = useSidebar()
+  const { key } = useLocation()
+  const previousKey = useRef(key)
+
+  // Close only the drawer after navigation commits, including history changes.
+  useEffect(() => {
+    if (previousKey.current === key) return
+    previousKey.current = key
+    setOpenMobile(false)
+  }, [key, setOpenMobile])
+
+  const items = visible
+    ? [
+        ...NAV_ITEMS,
+        {
+          to: LEGACY_MIGRATION_ROUTE,
+          icon: MigrationIcon,
+          labelKey: 'legacyImport.navigation',
+        },
+      ]
+    : NAV_ITEMS
 
   return (
-    <Sidebar variant="inset" {...props}>
+    <Sidebar
+      variant="inset"
+      side={direction === 'rtl' ? 'right' : 'left'}
+      {...props}
+    >
       <SidebarHeader
         style={{
           height: 45,
@@ -54,11 +87,11 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
         <SidebarGroup>
           <SidebarGroupContent>
             <SidebarMenu>
-              {NAV_ITEMS.map((item) => {
+              {items.map((item) => {
                 const Icon = item.icon
                 return (
                   <SidebarMenuItem key={item.to}>
-                    <NavLink to={item.to} end={item.end}>
+                    <NavLink to={item.to} end={item.end} draggable={false}>
                       {({ isActive }) => (
                         <SidebarMenuButton
                           render={<span />}
@@ -90,7 +123,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
             const Icon = item.icon
             return (
               <SidebarMenuItem key={item.to}>
-                <NavLink to={item.to} end={item.end}>
+                <NavLink to={item.to} end={item.end} draggable={false}>
                   {({ isActive }) => (
                     <SidebarMenuButton
                       render={<span />}

@@ -24,6 +24,7 @@ export const postDeliveryPermanentReasons = [
   'disabled',
   'uninstalled',
   'quarantined',
+  'security_revoked',
   'permission_revoked',
   'output_invalid',
   'attempt_limit',
@@ -41,9 +42,7 @@ export type PostDeliveryAdmissionReason =
 
 export type JsonPrimitive = string | number | boolean | null
 export type JsonValue =
-  | JsonPrimitive
-  | { readonly [key: string]: JsonValue }
-  | readonly JsonValue[]
+  JsonPrimitive | { readonly [key: string]: JsonValue } | readonly JsonValue[]
 
 export interface PluginExecutableIdentity {
   pluginId: string
@@ -305,6 +304,7 @@ export type PostDeliveryPolicyDecision =
         | 'disabled'
         | 'uninstalled'
         | 'quarantined'
+        | 'security_revoked'
       message?: string
     }
 

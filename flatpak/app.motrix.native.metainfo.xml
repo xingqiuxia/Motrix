@@ -68,7 +68,293 @@
   </screenshots>
 
   <releases>
-    <release version="2.0.0-beta.40" date="2026-09-21">
+    <release version="2.7.3" date="2026-12-30">
+      <description>
+        <p>Saves download progress every 10 seconds, refreshes inherited proxy settings for HTTP retries, improves media downloads and filters blocked tracker hosts before health checks.</p>
+      </description>
+    </release>
+    <release version="2.7.2" date="2026-12-23">
+      <description>
+        <p>Fixes duplicate stopped downloads and incorrect counts after a restart, clears restored transfers when removing failed HTTP tasks, and applies saved plugin settings and defaults.</p>
+      </description>
+    </release>
+    <release version="2.7.1" date="2026-12-19">
+      <description>
+        <p>Updates the Electron 45.8.1 release finalization digests and includes direct filename editing, numbered batch rename previews, the macOS login window fix, plugin FFmpeg sandboxing, HTTP header and filename validation, bare-Node server path defaults, and compatible dependency updates from 2.7.0.</p>
+      </description>
+    </release>
+    <release version="2.7.0" date="2026-12-19">
+      <description>
+        <p>Adds direct filename editing and numbered batch rename previews when creating downloads, fixes the macOS login window preference, hardens plugin FFmpeg sandboxing, HTTP header and filename validation, and bare-Node server path defaults, and updates Electron 45.8.1 and compatible dependencies.</p>
+      </description>
+    </release>
+    <release version="2.6.1" date="2026-12-15">
+      <description>
+        <p>Security update for paired download clients. Motrix checks download destinations and filenames before starting a transfer. Settings now lists the default folder under Downloads.</p>
+      </description>
+    </release>
+    <release version="2.6.0" date="2026-12-14">
+      <description>
+        <p>Adds completed-file availability checks and Swedish, preserves magnet batch selections, and improves engine startup, NAS cleanup and Windows tray behavior. Updates Electron and compatible dependencies and bundles aria2 1.37.0-motrix.28.</p>
+      </description>
+    </release>
+    <release version="2.5.2" date="2026-12-03">
+      <description>
+        <p>Improves Windows engine probe recovery and diagnostics, refreshes stale aria2 DNS entries after network changes, and checks video tools before showing previews. Makes media setup and quality/subtitle preferences easier to find.</p>
+      </description>
+    </release>
+    <release version="2.5.1" date="2026-12-02">
+      <description>
+        <p>Updates runtime glob matching to fix excessive compilation time, retained pattern-cache memory and literal escaping issues. Includes the video-page download, Synology cleanup and NTFS recovery improvements from 2.5.0.</p>
+      </description>
+    </release>
+    <release version="2.5.0" date="2026-12-02">
+      <description>
+        <p>Adds video-page previews, quality and subtitle selection with optional yt-dlp integration on Desktop and Server. Improves Synology task-file removal and Windows NTFS finalization recovery, and updates core dependencies.</p>
+      </description>
+    </release>
+    <release version="2.4.8" date="2026-11-27">
+      <description>
+        <p>Bundles aria2 1.37.0-motrix.27 with runtime DNS cache clearing and UP-interface IPv6 filtering, adds auto DNS fallback on unreachable route errors, fixes direct magnet metadata naming and finalization, fixes Synology DSM 7 directory identity and symlinked desktop saveDir finalization, and cleans up failed media temp directories by default.</p>
+      </description>
+    </release>
+    <release version="2.4.7" date="2026-11-26">
+      <description>
+        <p>Updates Electron to 45.5.0, pnpm to 12.23.0, and core UI/runtime dependencies (including fnOS SDK 0.7.0 top-level web file-action protection), alongside aria2 1.37.0-motrix.26 and all download/resume/SMB/BT fixes from 2.4.6.</p>
+      </description>
+    </release>
+    <release version="2.4.6" date="2026-11-26">
+      <description>
+        <p>Bundles aria2 1.37.0-motrix.26 to restore multi-connection HTTP downloads across dynamic redirects, disables HTTP gzip compression to preserve progress and resume, adds macOS SMB finalize support, keeps direct magnets in the chosen save directory, moves default BT ports off 6881, hardens aria2 binary probing, supports rotated signed redirect URLs on resume, and bounds runtime log and temporary media disk usage.</p>
+      </description>
+    </release>
+    <release version="2.4.5" date="2026-11-20">
+      <description><p>Enable recoverable handoff for paired local browser downloads by default.</p></description>
+    </release>
+    <release version="2.4.4" date="2026-11-20">
+      <description>
+        <p>Fixes stalls when adding torrents with many files. Updates MDXP to 0.10.0 and adds a SQLite ledger for paired download handoffs. Existing browser extensions retain their download submission flow.</p>
+      </description>
+    </release>
+    <release version="2.4.3" date="2026-11-17">
+      <description>
+        <p>
+          Adds custom Server access passwords and persistent download statistics
+          beside task details. Improves progress, pause feedback and fnOS integration.
+          Updates Electron and translation dependencies.
+        </p>
+      </description>
+    </release>
+    <release version="2.4.2" date="2026-11-15">
+      <description>
+        <p>
+          Cancels unfinished file finalization recovery when tasks are deleted.
+          Updates Electron, SQLite and WebSocket dependencies.
+        </p>
+      </description>
+    </release>
+    <release version="2.4.1" date="2026-11-10">
+      <description>
+        <p>
+          Updates aria2 to retry other resolved addresses after a connection fails on
+          Windows. Updates the translation libraries used by the desktop app and Web UI.
+        </p>
+      </description>
+    </release>
+    <release version="2.4.0" date="2026-11-08">
+      <description>
+        <p>
+          Create BitTorrent v1 torrents from a file or folder and choose whether
+          to seed the source files. Adds native Synology DSM 7 packages and
+          improves recovery when renaming completed downloads on Windows.
+        </p>
+      </description>
+    </release>
+    <release version="2.3.0" date="2026-11-05">
+      <description>
+        <p>
+          Refreshes application artwork and restores cloud-drive directory
+          downloads with aria2 1.37.0-motrix.23. Improves Server media tools,
+          settings and update checks, verifies legacy macOS FFmpeg installations,
+          and preserves hidden windows when cancelling new tasks.
+        </p>
+      </description>
+    </release>
+    <release version="2.2.1" date="2026-11-03">
+      <description>
+        <p>
+          Fixes startup recovery for broken magnet sessions and safe continuation
+          of retained HTTP tasks. Prevents stale retries after Web UI session
+          changes and bundles aria2 1.37.0-motrix.22. Keep the engine's pre-upgrade
+          database backup: older engines cannot open schema 6.
+        </p>
+      </description>
+    </release>
+    <release version="2.2.0" date="2026-11-01">
+      <description>
+        <p>
+          Adds optional desktop download progress and Server extension media
+          downloads. Improves torrent metadata validation, browser-profile
+          connections, cookie handoff, speed modes and Paragon NTFS completion.
+        </p>
+      </description>
+    </release>
+    <release version="2.1.1" date="2026-10-30">
+      <description>
+        <p>
+          Raises the simultaneous-download limit to 200 while keeping the
+          default at 10, and fixes false path conflicts caused by unresolved
+          magnet tasks during legacy migration. Updates dependencies and the
+          packaging and automatic-update components.
+        </p>
+      </description>
+    </release>
+    <release version="2.1.0" date="2026-10-28">
+      <description>
+        <p>
+          Adds BitTorrent file relocation and verification, editable HTTP retry
+          parameters, native Linux window controls, and Windows portable profiles.
+          Improves large-torrent handling, migration, update installation, and
+          interface responsiveness, and updates Electron to 45.1.0.
+        </p>
+      </description>
+    </release>
+    <release version="2.0.1" date="2026-10-25">
+      <description>
+        <p>
+          Improves HTTP resume verification and legacy HTTP migration, recovers
+          from repeated graphics crashes, bounds cached data and runtime memory,
+          and bundles aria2 1.37.0-motrix.21 for DNS timer recovery and managed
+          engine shutdown. Updates dependencies and unifies native Linux package
+          names as motrix.
+        </p>
+      </description>
+    </release>
+    <release version="2.0.0" date="2026-10-24">
+      <description>
+        <p>
+          First stable release of the rebuilt desktop app and headless server,
+          with native x64 and ARM64 packages, sandboxed plugins, browser and
+          CLI integration, and an explicit migration path from Motrix v1.
+          Improves Windows download finalization, system language selection,
+          and maximized window restoration since beta.52.
+        </p>
+      </description>
+    </release>
+    <!-- AppStream uses ~ for prerelease ordering; Git tags retain -beta.N. -->
+    <release type="development" version="2.0.0~beta.52" date="2026-10-21">
+      <description>
+        <p>
+          Adds native Windows ARM64 installers and portable archives with
+          aria2 1.37.0-motrix.19, native filesystem and browser helpers,
+          architecture-aware update metadata, and native runtime release checks.
+        </p>
+      </description>
+    </release>
+    <release type="development" version="2.0.0~beta.51" date="2026-10-20">
+      <description>
+        <p>
+          Bundles aria2 motrix.18 for native Windows legacy BT recovery,
+          normalizes Windows task paths, prevents overlay exit flicker and
+          chart range replay, and adds terminal-based Server extension pairing.
+        </p>
+      </description>
+    </release>
+    <release type="development" version="2.0.0~beta.50" date="2026-10-20">
+      <description>
+        <p>
+          Adds live task activity charts and history navigation, torrent file
+          drops, persistent plugin diagnostics, and corrupt configuration
+          backups. Improves download selection, volume-root handling, session
+          persistence, path display, and shutdown behavior.
+        </p>
+      </description>
+    </release>
+    <release type="development" version="2.0.0~beta.49" date="2026-10-16">
+      <description>
+        <p>
+          Allows plugin installation before FFmpeg is configured, adds runtime
+          setup guidance, prevents stale plugin enable and detection results,
+          removes installation card shadows, and offers v1 migration only once.
+        </p>
+      </description>
+    </release>
+    <release type="development" version="2.0.0~beta.48" date="2026-10-15">
+      <description>
+        <p>
+          Adds declarative plugin operations, task re-download, renderer
+          recovery, compact layouts, persistent speed-limit units, plugin
+          proxy support, and improved download diagnostics.
+        </p>
+      </description>
+    </release>
+    <release type="development" version="2.0.0~beta.47" date="2026-10-10">
+      <description>
+        <p>
+          Adds the desktop v1 Migration Assistant, signed official optional
+          plugin installation, and manual media merging with a separate plugin.
+          Improves permission review, download finalization and storage recovery,
+          window restoration, diagnostic logs, and bundles aria2 motrix.17.
+        </p>
+      </description>
+    </release>
+    <release type="development" version="2.0.0~beta.46" date="2026-10-02">
+      <description>
+        <p>
+          Adds verified FFmpeg installation with button progress and clearer
+          executable paths, safe Motrix deep links, shutdown after downloads
+          finish, Hungarian localization, Safari extension discovery, and
+          download, NAT, and inspector fixes.
+        </p>
+      </description>
+    </release>
+    <release type="development" version="2.0.0~beta.45" date="2026-10-02">
+      <description>
+        <p>
+          Adds verified one-click FFmpeg installation, safe Motrix deep links,
+          shutdown after downloads finish, Hungarian localization, Safari
+          extension discovery, and download, NAT, and inspector fixes.
+        </p>
+      </description>
+    </release>
+    <release type="development" version="2.0.0~beta.44" date="2026-09-29">
+      <description>
+        <p>
+          Distinguishes zero, unknown, and inapplicable download metrics,
+          fixes Safari helper signing order, and includes the Safari desktop
+          bootstrap with improved registration after macOS upgrades.
+        </p>
+      </description>
+    </release>
+    <release type="development" version="2.0.0~beta.43" date="2026-09-29">
+      <description>
+        <p>
+          Packages the Safari desktop bootstrap in signed macOS builds,
+          improves registration after upgrades, and avoids repeated bootstrap
+          requests when a running bridge refuses nonce issuance.
+        </p>
+      </description>
+    </release>
+    <release type="development" version="2.0.0~beta.42" date="2026-09-29">
+      <description>
+        <p>
+          Adds recoverable Tracker refreshes and task updates, fixes desktop
+          notification modes and Linux startup guidance, localizes information
+          units, and improves download controls and file completion reliability.
+        </p>
+      </description>
+    </release>
+    <release type="development" version="2.0.0~beta.41" date="2026-09-27">
+      <description>
+        <p>
+          Adds 25 interface languages with right-to-left support, improves
+          preferences and desktop notifications, and fixes download recovery,
+          Windows long paths, torrent metadata, and file publication across
+          local disks and network filesystems.
+        </p>
+      </description>
+    </release>
+    <release type="development" version="2.0.0~beta.40" date="2026-09-21">
       <description>
         <p>
           Improves Dashboard charts and task controls, defaults desktop file
@@ -77,7 +363,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.39" date="2026-09-15">
+    <release type="development" version="2.0.0~beta.39" date="2026-09-15">
       <description>
         <p>
           Adds a Server directory picker and application menu, improves download
@@ -86,7 +372,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.38" date="2026-09-13">
+    <release type="development" version="2.0.0~beta.38" date="2026-09-13">
       <description>
         <p>
           Preserves macOS menu-bar icon position, supports Windows SMB download
@@ -95,7 +381,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.36" date="2026-09-11">
+    <release type="development" version="2.0.0~beta.36" date="2026-09-11">
       <description>
         <p>
           Improves interrupted download finalization recovery, adds opt-in
@@ -106,7 +392,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.35" date="2026-09-08">
+    <release type="development" version="2.0.0~beta.35" date="2026-09-08">
       <description>
         <p>
           Improves download task controls, completion progress, and inspector
@@ -115,7 +401,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.34" date="2026-09-08">
+    <release type="development" version="2.0.0~beta.34" date="2026-09-08">
       <description>
         <p>
           Improves BitTorrent resilience when HTTP Web Seeds fail, gives slow
@@ -125,7 +411,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.33" date="2026-09-07">
+    <release type="development" version="2.0.0~beta.33" date="2026-09-07">
       <description>
         <p>
           Settings links to the published Chrome and Edge extensions, Firefox
@@ -138,7 +424,7 @@
     </release>
     <!-- Update this list on every release; Flathub linter requires the most
          recent version listed here to match the manifest's source tag. -->
-    <release version="2.0.0-beta.32" date="2026-09-05">
+    <release type="development" version="2.0.0~beta.32" date="2026-09-05">
       <description>
         <p>
           Restores Windows desktop and browser-extension startup after an
@@ -147,7 +433,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.31" date="2026-09-04">
+    <release type="development" version="2.0.0~beta.31" date="2026-09-04">
       <description>
         <p>
           Improves durable download finalization, Docker Extension startup,
@@ -156,7 +442,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.30" date="2026-09-03">
+    <release type="development" version="2.0.0~beta.30" date="2026-09-03">
       <description>
         <p>
           Closes five security advisories across Fastify and development
@@ -166,7 +452,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.29" date="2026-09-02">
+    <release type="development" version="2.0.0~beta.29" date="2026-09-02">
       <description>
         <p>
           Adds secure local and remote Motrix Extension pairing, completes
@@ -176,7 +462,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.28" date="2026-08-28">
+    <release type="development" version="2.0.0~beta.28" date="2026-08-28">
       <description>
         <p>
           Direct-download naming and finalization are more reliable, empty RPC
@@ -188,7 +474,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.27" date="2026-08-27">
+    <release type="development" version="2.0.0~beta.27" date="2026-08-27">
       <description>
         <p>
           Protected beta tags now publish verified amd64 and arm64 Snap builds
@@ -199,7 +485,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.26" date="2026-08-25">
+    <release type="development" version="2.0.0~beta.26" date="2026-08-25">
       <description>
         <p>
           Interrupted HTTP and FTP downloads now resume only after Motrix
@@ -210,7 +496,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.25" date="2026-08-24">
+    <release type="development" version="2.0.0~beta.25" date="2026-08-24">
       <description>
         <p>
           Carries the beta.24 user-facing changes and corrects the protected
@@ -219,7 +505,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.24" date="2026-08-24">
+    <release type="development" version="2.0.0~beta.24" date="2026-08-24">
       <description>
         <p>
           BitTorrent and Magnet tasks now preserve authoritative file metadata,
@@ -230,7 +516,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.23" date="2026-08-23">
+    <release type="development" version="2.0.0~beta.23" date="2026-08-23">
       <description>
         <p>
           Downloads can now use either the local completion time or the
@@ -241,7 +527,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.22" date="2026-08-22">
+    <release type="development" version="2.0.0~beta.22" date="2026-08-22">
       <description>
         <p>
           Bundled aria2 is updated to 1.37.0-motrix.10. Motrix now detects
@@ -252,7 +538,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.21" date="2026-08-22">
+    <release type="development" version="2.0.0~beta.21" date="2026-08-22">
       <description>
         <p>
           Release assembly now accepts the AppImage-first Linux metadata
@@ -264,7 +550,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.20" date="2026-08-22">
+    <release type="development" version="2.0.0~beta.20" date="2026-08-22">
       <description>
         <p>
           Linux HTTPS downloads now use the system CA trust store without
@@ -279,7 +565,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.19" date="2026-08-19">
+    <release type="development" version="2.0.0~beta.19" date="2026-08-19">
       <description>
         <p>
           The in-app updater now hands off to the installer reliably even when
@@ -293,7 +579,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.18" date="2026-08-17">
+    <release type="development" version="2.0.0~beta.18" date="2026-08-17">
       <description>
         <p>
           The bundled aria2 engine is updated to 1.37.0-motrix.4. Network
@@ -306,7 +592,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.17" date="2026-08-16">
+    <release type="development" version="2.0.0~beta.17" date="2026-08-16">
       <description>
         <p>
           Docker Hub repository-description mutation is no longer part of the
@@ -319,7 +605,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.16" date="2026-08-16">
+    <release type="development" version="2.0.0~beta.16" date="2026-08-16">
       <description>
         <p>
           The desktop packages, GitHub prerelease, R2 update feed, native
@@ -332,7 +618,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.15" date="2026-08-16">
+    <release type="development" version="2.0.0~beta.15" date="2026-08-16">
       <description>
         <p>
           The desktop packages, GitHub prerelease, and R2 update feed completed.
@@ -346,7 +632,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.14" date="2026-08-16">
+    <release type="development" version="2.0.0~beta.14" date="2026-08-16">
       <description>
         <p>
           The GitHub prerelease and R2 update feed completed. Native amd64 and
@@ -360,7 +646,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.13" date="2026-08-16">
+    <release type="development" version="2.0.0~beta.13" date="2026-08-16">
       <description>
         <p>
           Partially distributed Motrix Turbo beta. All desktop builds,
@@ -373,7 +659,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.12" date="2026-08-16">
+    <release type="development" version="2.0.0~beta.12" date="2026-08-16">
       <description>
         <p>
           Published Motrix Turbo beta. All five desktop builds, all three
@@ -385,7 +671,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.11" date="2026-08-16">
+    <release type="development" version="2.0.0~beta.11" date="2026-08-16">
       <description>
         <p>
           Unpublished Motrix Turbo beta attempt. All five desktop builds and
@@ -398,7 +684,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.10" date="2026-08-16">
+    <release type="development" version="2.0.0~beta.10" date="2026-08-16">
       <description>
         <p>
           Unpublished Motrix Turbo beta attempt. All five desktop builds and
@@ -410,7 +696,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.9" date="2026-08-16">
+    <release type="development" version="2.0.0~beta.9" date="2026-08-16">
       <description>
         <p>
           Unpublished Motrix Turbo beta attempt. All five desktop builds
@@ -423,7 +709,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.8" date="2026-08-16">
+    <release type="development" version="2.0.0~beta.8" date="2026-08-16">
       <description>
         <p>
           Unpublished Motrix Turbo beta attempt. All five desktop builds and
@@ -437,7 +723,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.7" date="2026-08-16">
+    <release type="development" version="2.0.0~beta.7" date="2026-08-16">
       <description>
         <p>
           Unpublished Motrix Turbo beta attempt. The macOS and Windows
@@ -448,7 +734,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.6" date="2026-08-15">
+    <release type="development" version="2.0.0~beta.6" date="2026-08-15">
       <description>
         <p>
           Unpublished Motrix Turbo beta attempt. All five desktop builds and
@@ -460,7 +746,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.5" date="2026-08-15">
+    <release type="development" version="2.0.0~beta.5" date="2026-08-15">
       <description>
         <p>
           Unpublished Motrix Turbo beta attempt. All five desktop builds and
@@ -471,7 +757,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.4" date="2026-08-15">
+    <release type="development" version="2.0.0~beta.4" date="2026-08-15">
       <description>
         <p>
           Unpublished Motrix Turbo beta attempt. All five desktop builds
@@ -481,7 +767,7 @@
         </p>
       </description>
     </release>
-    <release version="2.0.0-beta.3" date="2026-08-15">
+    <release type="development" version="2.0.0~beta.3" date="2026-08-15">
       <description>
         <p>
           Unpublished Motrix Turbo beta attempt. Four non-Windows builds and

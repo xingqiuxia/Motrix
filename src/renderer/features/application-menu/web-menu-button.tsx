@@ -1,5 +1,9 @@
+import { torrentFileErrorKey } from '@shared/lib/engine-torrent'
+import { isNasAuthMode } from '@shared/schemas/operator-auth'
 import './application-menu.css'
 import { useAddTaskDialogStore } from '@renderer/components/add-task-dialog/use-add-task-dialog-store'
+import { ServerTorrentDialog } from '@renderer/components/create-torrent/server-torrent-dialog'
+import { ArrowLeftIcon, ChevronRightIcon } from '@renderer/components/icons'
 import { Button } from '@renderer/components/ui/button'
 import {
   DropdownMenu,
@@ -31,7 +35,6 @@ import {
   type BulkTaskCommandResult,
   isStoppedTaskStatus,
 } from '@shared/types/task-actions'
-import { ArrowLeft, ChevronRight } from 'lucide-react'
 import {
   type ReactNode,
   useCallback,
@@ -70,14 +73,21 @@ export function WebMenuButton() {
   const { t } = useTranslation()
   const location = useLocation()
   const [open, setOpen] = useState(false)
+  const [creatorOpen, setCreatorOpen] = useState(false)
+  const creatorAvailable = useOperatorSession(
+    (s) => s.status?.nasCapabilities?.torrentPicker !== false
+  )
   const [narrow, setNarrow] = useState(
     () => window.matchMedia?.('(width < 640px)').matches ?? false
   )
-  const [level, setLevel] = useState<'task' | 'help' | null>(null)
+  const [level, setLevel] = useState<'file' | 'task' | 'help' | null>(null)
   const [intent, setIntent] = useState<TaskMenuIntent>()
   const [confirmation, setConfirmation] =
     useState<MenuConfirmationRequest | null>(null)
   const canLogout = useOperatorSession((s) => s.status?.canLogout === true)
+  const username = useOperatorSession((s) =>
+    isNasAuthMode(s.status?.mode) ? s.status?.username : undefined
+  )
   const content = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const input = useRef<HTMLInputElement>(null)
@@ -221,6 +231,8 @@ export function WebMenuButton() {
     for (const item of PRODUCT_MENU_ITEMS.filter(
       (item) => item.section === section
     )) {
+      if (item.commandId === CommandIds.CreateTorrentFile && !creatorAvailable)
+        continue
       if (group && group !== item.group && section !== 'app')
         result.push(<DropdownMenuSeparator key={`separator-${item.group}`} />)
       group = item.group
@@ -252,7 +264,7 @@ export function WebMenuButton() {
     }
     return result
   }
-  const submenu = (section: 'task' | 'help') =>
+  const submenu = (section: 'file' | 'task' | 'help') =>
     narrow ? (
       <DropdownMenuItem
         key={section}
@@ -260,7 +272,7 @@ export function WebMenuButton() {
         onClick={() => setLevel(section)}
       >
         {t(`menu.${section}.title`)}
-        <ChevronRight className="ms-auto size-3" />
+        <ChevronRightIcon className="ms-auto size-3" />
       </DropdownMenuItem>
     ) : (
       <DropdownMenuSub key={section}>
@@ -313,6 +325,8 @@ export function WebMenuButton() {
               restoreSource()
               if (command === 'logout')
                 setConfirmation({ kind: 'logout', run: operatorLogout })
+              else if (command === CommandIds.CreateTorrentFile)
+                setCreatorOpen(true)
               else void execute(command)
             })
           }
@@ -328,7 +342,7 @@ export function WebMenuButton() {
               variant="ghost"
               size="xs"
               aria-label={t('menu.app.title')}
-              className="app-no-drag h-7 w-[72px] gap-1 bg-transparent pl-2 pr-1 hover:bg-accent"
+              className="app-no-drag h-7 w-[72px] gap-1 bg-transparent ps-2 pe-1 hover:bg-accent"
               onPointerDownCapture={() => {
                 source.current =
                   document.activeElement instanceof HTMLElement
@@ -372,7 +386,7 @@ export function WebMenuButton() {
                 closeOnClick={false}
                 onClick={() => setLevel(null)}
               >
-                <ArrowLeft className="size-3" />
+                <ArrowLeftIcon className="size-3" />
                 {t('applicationMenu.back')}
               </DropdownMenuItem>
               <DropdownMenuSeparator />
@@ -380,8 +394,14 @@ export function WebMenuButton() {
             </>
           ) : (
             <>
+              {username && (
+                <div className="px-2 py-1 text-xs text-muted-foreground">
+                  {username}
+                </div>
+              )}
               {renderItems('app')}
               <DropdownMenuSeparator />
+              {submenu('file')}
               {submenu('task')}
               {submenu('help')}
               {canLogout && (
@@ -421,8 +441,11 @@ export function WebMenuButton() {
               if (picker.current !== request) return
               try {
                 parsed.push(await readTorrentFile(file))
-              } catch {
-                toast.add({ title: t('task.add.parseFailed'), type: 'error' })
+              } catch (error) {
+                toast.add({
+                  title: t(torrentFileErrorKey(error)),
+                  type: 'error',
+                })
               }
             }
             if (picker.current !== request) return
@@ -435,6 +458,9 @@ export function WebMenuButton() {
           })()
         }}
       />
+      {creatorOpen && (
+        <ServerTorrentDialog onClose={() => setCreatorOpen(false)} />
+      )}
       <MenuConfirmation
         request={confirmation}
         close={() => setConfirmation(null)}

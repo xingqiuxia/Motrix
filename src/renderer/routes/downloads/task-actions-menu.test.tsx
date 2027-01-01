@@ -1,4 +1,6 @@
 import { Toolbar as ToolbarPrimitive } from '@base-ui/react/toolbar'
+import { RedownloadOverwriteDialogHost } from '@renderer/routes/downloads/inspector/redownload-overwrite-dialog-host'
+import { useRedownloadOverwriteStore } from '@renderer/routes/downloads/inspector/redownload-overwrite-store'
 import { RemoveTasksDialogHost } from '@renderer/routes/downloads/inspector/remove-tasks-dialog-host'
 import { useRemoveTasksStore } from '@renderer/routes/downloads/inspector/remove-tasks-store'
 import { render as renderBase } from '@testing-library/react'
@@ -10,14 +12,21 @@ import { toast } from '@renderer/components/ui/toast'
 import { menuActionEnabled } from '@renderer/features/application-menu/task-context'
 import { openAddTaskDialog } from '@renderer/lib/open-add-task-dialog'
 import { openMagnetFileSelection } from '@renderer/lib/open-magnet-file-selection'
+import {
+  resetTaskOutputMissingState,
+  useTaskOutputMissingStore,
+} from '@renderer/lib/task-output-missing'
 import { transport } from '@renderer/lib/transport'
 import { CommandIds } from '@shared/commands-catalog'
-import { DownloadErrorCode } from '@shared/errors'
+import { DownloadErrorCode, ErrorCode } from '@shared/errors'
 import { Commands } from '@shared/protocol/commands'
+import { TransportError } from '@shared/protocol/errors'
+import { Queries } from '@shared/protocol/queries'
 import type { DownloadTask } from '@shared/types/task'
 import { TaskStatus, TaskType } from '@shared/types/task'
+import { holdExitAnimation } from '@test-utils/hold-exit-animation'
 import { makeDownloadTask } from '@test-utils/task'
-import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { TaskActionsMenu } from './task-actions-menu'
@@ -27,13 +36,23 @@ function render(element: ReactElement) {
   return renderBase(
     <>
       <RemoveTasksDialogHost />
+      <RedownloadOverwriteDialogHost />
       {element}
     </>
   )
 }
-beforeEach(() =>
+beforeEach(() => {
   useRemoveTasksStore.setState({ open: false, targets: [], busy: false })
-)
+  useRedownloadOverwriteStore.setState({
+    open: false,
+    target: null,
+    busy: false,
+  })
+})
+
+vi.mock('@renderer/features/plugin-operations/operation-task-menu', () => ({
+  OperationTaskMenuItems: () => null,
+}))
 
 vi.mock('@renderer/lib/transport', () => ({
   transport: {
@@ -41,7 +60,9 @@ vi.mock('@renderer/lib/transport', () => ({
     platform: 'darwin',
   },
 }))
-vi.mock('@renderer/components/ui/toast', () => ({ toast: { add: vi.fn() } }))
+vi.mock('@renderer/components/ui/toast', () => ({
+  toast: { add: vi.fn(), update: vi.fn() },
+}))
 const menuContext = vi.hoisted(() => ({ listeners: new Set<() => void>() }))
 vi.mock(
   '@renderer/features/application-menu/task-context',
@@ -67,6 +88,7 @@ const tasks = ['a', 'b', 'c'].map((id) =>
 )
 beforeEach(() => {
   vi.clearAllMocks()
+  resetTaskOutputMissingState()
   vi.mocked(menuActionEnabled).mockReturnValue(false)
   vi.mocked(transport).platform = 'darwin'
   useDownloadsView.setState({
@@ -102,6 +124,111 @@ function setup(context = true, items = tasks) {
 }
 
 describe('TaskActionsMenu', () => {
+  it.each([true, false])(
+    'keeps captured actions through dismissal after selection changes (context: %s)',
+    async (context) => {
+      const selection = setup(context)
+      if (context) fireEvent.contextMenu(screen.getByTestId('context-list'))
+      else await userEvent.click(screen.getByRole('button', { name: 'More' }))
+      const menu = await screen.findByRole('menu')
+      const content = menu.textContent
+      const finish = holdExitAnimation(menu)
+      act(() => selection.getState().clearSelection())
+      fireEvent.keyDown(menu, { key: 'Escape' })
+      await waitFor(() => expect(menu).toHaveAttribute('data-closed'))
+      expect(menu.textContent).toBe(content)
+      await finish()
+    }
+  )
+  it.each([true, false])(
+    're-downloads the selected completed task after confirmation (context menu: %s)',
+    async (context) => {
+      const task = makeDownloadTask({
+        id: 'completed',
+        name: 'Completed.bin',
+        status: TaskStatus.Completed,
+        uris: ['https://example.test/Completed.bin'],
+        saveDir: '/downloads',
+        finalName: 'Completed.bin',
+        finalPath: '/downloads/Completed.bin',
+      })
+      setup(context, [task])
+      vi.mocked(transport.invoke)
+        .mockResolvedValueOnce({ exists: true })
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ ok: true })
+      if (context) fireEvent.contextMenu(screen.getByText(task.name))
+      else await userEvent.click(screen.getByRole('button', { name: 'More' }))
+      fireEvent.click(
+        await screen.findByRole('menuitem', {
+          name: 'Re-download',
+        })
+      )
+      const dialog = await screen.findByRole('alertdialog', {
+        name: 'File Already Exists',
+      })
+      expect(dialog).toHaveTextContent(task.name)
+      expect(transport.invoke).toHaveBeenCalledExactlyOnceWith(
+        Queries.CheckTaskFileExists,
+        { taskId: task.id }
+      )
+      fireEvent.click(
+        within(dialog).getByRole('button', { name: 'Re-download' })
+      )
+      await waitFor(() =>
+        expect(transport.invoke).toHaveBeenCalledWith(
+          Commands.CreateTask,
+          expect.objectContaining({
+            uris: task.uris,
+            saveDir: task.saveDir,
+            filename: task.finalName,
+          })
+        )
+      )
+      await waitFor(() =>
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+      )
+    }
+  )
+
+  it.each([true, false])(
+    'offers editing before re-download on Alt-click (context menu: %s)',
+    async (context) => {
+      const task = makeDownloadTask({
+        id: 'completed',
+        name: 'Completed.bin',
+        status: TaskStatus.Completed,
+        uris: ['https://example.test/Completed.bin'],
+        saveDir: '/downloads',
+        finalName: 'Completed.bin',
+      })
+      setup(context, [task])
+      vi.mocked(transport.invoke).mockResolvedValueOnce(null)
+      if (context) fireEvent.contextMenu(screen.getByText(task.name))
+      else await userEvent.click(screen.getByRole('button', { name: 'More' }))
+      fireEvent.click(
+        await screen.findByRole('menuitem', {
+          name: 'Re-download',
+        }),
+        { altKey: true }
+      )
+      await waitFor(() =>
+        expect(openAddTaskDialog).toHaveBeenCalledWith(
+          expect.objectContaining({
+            urls: task.uris[0],
+            saveDir: task.saveDir,
+            filename: task.finalName,
+          })
+        )
+      )
+      expect(transport.invoke).not.toHaveBeenCalledWith(
+        Commands.CreateTask,
+        expect.anything()
+      )
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    }
+  )
+
   it('disables the inspector menu and shortcut without changing the saved intent when selection is empty', async () => {
     const selection = setup(false)
     act(() => {
@@ -330,6 +457,25 @@ describe('TaskActionsMenu', () => {
       expect.objectContaining({ type: 'success' })
     )
   })
+  it('copies a native Windows UNC path for an existing external task', async () => {
+    vi.mocked(transport).platform = 'win32'
+    setup(true, [
+      makeDownloadTask({
+        id: 'unc',
+        name: 'Model',
+        finalPath: '//nas/share//模型 文件.bin',
+      }),
+    ])
+    fireEvent.contextMenu(screen.getByText('Model'))
+    fireEvent.click(
+      await screen.findByRole('menuitem', { name: 'Copy file path' })
+    )
+    await waitFor(() =>
+      expect(navigator.clipboard.writeText).toHaveBeenCalledExactlyOnceWith(
+        '\\\\nas\\share\\模型 文件.bin'
+      )
+    )
+  })
   it('opens file selection for a magnet whose metadata is ready', async () => {
     setup(true, [
       makeDownloadTask({
@@ -424,7 +570,9 @@ describe('TaskActionsMenu', () => {
         finalPath: '/downloads/a.bin',
       }),
     ])
-    vi.mocked(transport.invoke).mockRejectedValueOnce(new Error('File missing'))
+    vi.mocked(transport.invoke).mockRejectedValueOnce(
+      new TransportError(ErrorCode.TaskOpenAppFailed, 'Application removed')
+    )
     fireEvent.contextMenu(screen.getByText('a'))
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Open file' }))
     await waitFor(() =>
@@ -434,7 +582,12 @@ describe('TaskActionsMenu', () => {
     )
     await waitFor(() =>
       expect(toast.add).toHaveBeenCalledWith(
-        expect.objectContaining({ title: 'Could not open file', type: 'error' })
+        expect.objectContaining({
+          title: 'Could not open file',
+          description:
+            'The system could not open this file. Check that its default app is still installed, or use Open folder to choose another app.',
+          type: 'error',
+        })
       )
     )
   })
@@ -606,7 +759,8 @@ describe('organized task menu and keyboard actions', () => {
       )
     )
     expect(groups).toEqual([
-      ['Open file', 'Open folder', 'Show Inspector'],
+      ['Open file', 'Open folder', 'Check file status', 'Show Inspector'],
+      ['Re-download'],
       ['Copy URL', 'Copy file path'],
       ['New Task…'],
       ['Remove'],
@@ -766,5 +920,103 @@ describe('organized task menu and keyboard actions', () => {
     await waitFor(() =>
       expect(screen.queryByRole('menu')).not.toBeInTheDocument()
     )
+  })
+
+  it('checks file status for single and multi-selected completed tasks via context menu', async () => {
+    const items = [
+      makeDownloadTask({
+        id: 'done-1',
+        name: 'done-1',
+        status: TaskStatus.Completed,
+        finalPath: '/downloads/done-1.bin',
+      }),
+      makeDownloadTask({
+        id: 'done-2',
+        name: 'done-2',
+        status: TaskStatus.Completed,
+        finalPath: '/downloads/done-2.bin',
+      }),
+      makeDownloadTask({
+        id: 'active-1',
+        name: 'active-1',
+        status: TaskStatus.Downloading,
+        finalPath: '/downloads/active-1.bin',
+      }),
+    ]
+    const selection = setup(true, items)
+    vi.mocked(transport.invoke).mockImplementation(async (channel, payload) => {
+      if (channel === Queries.CheckTaskFileExists) {
+        return { exists: (payload as { taskId: string }).taskId !== 'done-2' }
+      }
+      return { failed: [] }
+    })
+
+    // Multi-select done-1 + done-2 (setup selects items[0] and items[1]).
+    fireEvent.contextMenu(screen.getByText('done-1'))
+    fireEvent.click(
+      await screen.findByRole('menuitem', { name: 'Check file status' })
+    )
+    await waitFor(() =>
+      expect(
+        useTaskOutputMissingStore.getState().missingOutputs.get('done-2')
+      ).toBe('/downloads/done-2.bin')
+    )
+    expect(transport.invoke).toHaveBeenCalledWith(Queries.CheckTaskFileExists, {
+      taskId: 'done-1',
+    })
+    expect(transport.invoke).toHaveBeenCalledWith(Queries.CheckTaskFileExists, {
+      taskId: 'done-2',
+    })
+
+    // Single non-completed task does not show Check file status.
+    act(() => selection.getState().select('active-1'))
+    fireEvent.contextMenu(screen.getByText('active-1'))
+    await screen.findByRole('menu')
+    expect(
+      screen.queryByRole('menuitem', { name: 'Check file status' })
+    ).not.toBeInTheDocument()
+  })
+
+  it('offers Check all completed files in the More menu and switches to Cancel while running', async () => {
+    let resolveCheck: ((value: { exists: boolean }) => void) | undefined
+    const items = [
+      makeDownloadTask({
+        id: 'done-1',
+        name: 'done-1',
+        status: TaskStatus.Completed,
+        finalPath: '/downloads/done-1.bin',
+      }),
+      makeDownloadTask({
+        id: 'done-2',
+        name: 'done-2',
+        status: TaskStatus.Completed,
+        finalPath: '/downloads/done-2.bin',
+      }),
+    ]
+    setup(false, items)
+    vi.mocked(transport.invoke).mockImplementation(
+      (channel) =>
+        new Promise((resolve) => {
+          if (channel === Queries.CheckTaskFileExists) {
+            resolveCheck = resolve as (value: { exists: boolean }) => void
+          } else {
+            resolve({ failed: [] })
+          }
+        })
+    )
+
+    await userEvent.click(screen.getByRole('button', { name: 'More' }))
+    fireEvent.click(
+      await screen.findByRole('menuitem', { name: 'Check all completed files' })
+    )
+    await waitFor(() =>
+      expect(useTaskOutputMissingStore.getState().checking).toBe(true)
+    )
+
+    await userEvent.click(screen.getByRole('button', { name: 'More' }))
+    fireEvent.click(
+      await screen.findByRole('menuitem', { name: 'Cancel file check' })
+    )
+    resolveCheck?.({ exists: true })
   })
 })

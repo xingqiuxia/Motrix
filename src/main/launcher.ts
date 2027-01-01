@@ -1,6 +1,10 @@
 import { randomBytes } from 'node:crypto'
 import type { BridgeDataDirLockRecoveryAuthority } from '@core/bridge/bridge-data-dir-lock'
 import { getLogger } from '@core/logger'
+import {
+  MAX_APP_DEEP_LINK_BYTES,
+  MAX_PENDING_PROTOCOL_URLS,
+} from '@shared/schemas/app-deep-link'
 import { app } from 'electron'
 
 export interface LauncherCallbacks {
@@ -10,20 +14,24 @@ export interface LauncherCallbacks {
 }
 
 export interface LauncherHandle {
-  wasOpenedAtLogin: boolean
+  /** Read after app ready, when Electron has processed the macOS launch event. */
+  readonly wasOpenedAtLogin: boolean
   /** OS-level process ownership proof used only for bridge crash recovery. */
   bridgeDataDirLockRecoveryAuthority: BridgeDataDirLockRecoveryAuthority | null
+  /** Enable window activation independently of deferred download ingress. */
+  markWindowReady: () => void
   flushDeferred: () => void
 }
 
-const SUPPORTED_SCHEMES = ['http:', 'https:', 'ftp:', 'magnet:', 'motrix:']
+// mo: is ingress-only so stale OS associations get a retirement notice.
+const INGRESS_SCHEMES = ['http:', 'https:', 'ftp:', 'magnet:', 'motrix:', 'mo:']
 
 function extractUrlFromArgv(argv: string[]): string | undefined {
   for (let i = 1; i < argv.length; i++) {
     const arg = argv[i]
     if (arg.startsWith('--')) continue
     const lower = arg.toLowerCase()
-    if (SUPPORTED_SCHEMES.some((s) => lower.startsWith(s))) {
+    if (INGRESS_SCHEMES.some((s) => lower.startsWith(s))) {
       return arg
     }
   }
@@ -55,6 +63,7 @@ export function setupLauncher(callbacks: LauncherCallbacks): LauncherHandle {
     return {
       wasOpenedAtLogin: false,
       bridgeDataDirLockRecoveryAuthority: null,
+      markWindowReady: () => undefined,
       flushDeferred: () => undefined,
     }
   }
@@ -69,24 +78,31 @@ export function setupLauncher(callbacks: LauncherCallbacks): LauncherHandle {
       assertExclusiveProcessOwnership: () => app.hasSingleInstanceLock(),
     })
 
-  // Detect login launch
-  let wasOpenedAtLogin = false
-  if (process.platform === 'darwin') {
-    wasOpenedAtLogin = app.getLoginItemSettings().wasOpenedAtLogin
-  } else if (process.argv.includes('--opened-at-login=1')) {
-    wasOpenedAtLogin = true
-  }
-  log.info({ wasOpenedAtLogin }, 'login launch detection')
+  // Snapshot the initial argv on Windows/Linux. On macOS, Electron sets the
+  // login flag in applicationDidFinishLaunching, after this setup runs.
+  const loginFromArgv =
+    process.platform === 'darwin'
+      ? undefined
+      : process.argv.includes('--opened-at-login=1')
 
   // Deferred queue
   const pendingUrls: string[] = []
   const pendingFiles: string[] = []
   let flushed = false
+  let windowReady = false
+  let pendingShowWindow = false
 
   function dispatchUrl(url: string) {
+    if (
+      url.length > MAX_APP_DEEP_LINK_BYTES ||
+      new TextEncoder().encode(url).length > MAX_APP_DEEP_LINK_BYTES
+    ) {
+      // Preserve a bounded invalid request so the user receives feedback.
+      url = 'motrix://invalid/#'
+    }
     if (flushed) {
       callbacks.onProtocolUrl(url)
-    } else {
+    } else if (pendingUrls.length < MAX_PENDING_PROTOCOL_URLS) {
       pendingUrls.push(url)
     }
   }
@@ -111,8 +127,19 @@ export function setupLauncher(callbacks: LauncherCallbacks): LauncherHandle {
 
   // second-instance (Windows/Linux: second launch passes argv)
   app.on('second-instance', (_event, argv) => {
-    log.info({ argv }, 'second instance detected')
-    callbacks.onShowWindow()
+    log.info('second instance detected')
+    // A login item can run after another instance has already started. It is
+    // not an explicit activation and must preserve that instance's visibility.
+    if (!argv.includes('--opened-at-login=1')) {
+      if (windowReady) {
+        callbacks.onShowWindow()
+      } else {
+        // A desktop shortcut can be opened while settings and windows are still
+        // initializing. Retain that intent instead of losing it to an absent
+        // WindowManager; repeated launches need only one eventual activation.
+        pendingShowWindow = true
+      }
+    }
 
     if (process.platform !== 'darwin' && argv.length > 1) {
       const url = extractUrlFromArgv(argv)
@@ -130,7 +157,7 @@ export function setupLauncher(callbacks: LauncherCallbacks): LauncherHandle {
   // open-url (macOS: system fires this for registered protocol schemes)
   app.on('open-url', (event, url) => {
     event.preventDefault()
-    log.info({ url }, 'open-url event')
+    log.info('open-url event')
     dispatchUrl(url)
   })
 
@@ -142,8 +169,20 @@ export function setupLauncher(callbacks: LauncherCallbacks): LauncherHandle {
   })
 
   return {
-    wasOpenedAtLogin,
+    get wasOpenedAtLogin() {
+      const wasOpenedAtLogin =
+        loginFromArgv ?? app.getLoginItemSettings().wasOpenedAtLogin
+      log.info({ wasOpenedAtLogin }, 'login launch detection')
+      return wasOpenedAtLogin
+    },
     bridgeDataDirLockRecoveryAuthority,
+    markWindowReady() {
+      windowReady = true
+      if (pendingShowWindow) {
+        pendingShowWindow = false
+        callbacks.onShowWindow()
+      }
+    },
     flushDeferred() {
       flushed = true
       for (const url of pendingUrls) {

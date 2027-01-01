@@ -1,10 +1,8 @@
 import type {
   MotrixDatabase,
-  TaskFileRow,
   TaskInstanceRow,
   TaskRow,
   TaskWithInstances,
-  TaskWithInstancesAndFiles,
 } from '@core/session/motrix-database'
 import type { TaskManager } from '@core/task/task-manager'
 import { AppError, ErrorCode } from '@shared/errors'
@@ -17,12 +15,20 @@ import {
   TaskType,
   TransitionPhase,
 } from '@shared/types/task'
+import { storageTorrent } from '@test-utils/bt-storage'
+import { createMockMotrixDb } from '@test-utils/core-mocks'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MagnetTracker } from './magnet-tracker'
 import {
   type SwapMagnetMetadataDeps,
   swapMagnetMetadataForBt,
 } from './swap-magnet-metadata-for-bt'
+
+const sampleTorrentBase64 = storageTorrent([
+  { name: 'a', data: 'a' },
+  { name: 'b', data: 'b' },
+  { name: 'c', data: 'c' },
+]).toString('base64')
 
 // Stub node:fs/promises so the swap's `mkdir(diskPath, {recursive:true})`
 // (the final output directory pre-create) doesn't touch the real FS.
@@ -89,39 +95,7 @@ function createPersistenceQueue(): SwapMagnetMetadataDeps['runExclusivePersisten
   }
 }
 
-function createMockDb(): MotrixDatabase {
-  const tasks = new Map<string, TaskRow>()
-  const instances = new Map<string, TaskInstanceRow[]>()
-  const files = new Map<string, TaskFileRow[]>()
-  return {
-    saveTaskWithInstances: vi.fn((p: TaskWithInstances) => {
-      tasks.set(p.task.motrixId, p.task)
-      instances.set(p.task.motrixId, p.instances)
-    }),
-    saveTaskWithInstancesAndFiles: vi.fn((p: TaskWithInstancesAndFiles) => {
-      tasks.set(p.task.motrixId, p.task)
-      instances.set(p.task.motrixId, p.instances)
-      files.set(p.task.motrixId, p.files)
-    }),
-    getTask: vi.fn((id: string) => {
-      const task = tasks.get(id)
-      if (!task) return null
-      return { task, instances: instances.get(id) ?? [] }
-    }),
-    replaceInstances: vi.fn((id: string, rows: TaskInstanceRow[]) => {
-      instances.set(id, rows)
-    }),
-    replaceTaskFiles: vi.fn((id: string, rows: TaskFileRow[]) => {
-      files.set(id, rows)
-    }),
-    deleteTask: vi.fn((id: string) => {
-      tasks.delete(id)
-      instances.delete(id)
-      files.delete(id)
-    }),
-    getTaskFiles: vi.fn((id: string) => files.get(id) ?? []),
-  } as unknown as MotrixDatabase
-}
+const createMockDb = (): MotrixDatabase => createMockMotrixDb()
 
 function createMockTaskManager(): TaskManager {
   const tasks = new Map<string, DownloadTask>()
@@ -469,6 +443,35 @@ describe('swapMagnetMetadataForBt', () => {
     )
   })
 
+  it('rejects invalid resolved metadata before cancelling the existing task or persisting bytes', async () => {
+    await expect(
+      swapMagnetMetadataForBt(
+        {
+          taskId: 'm-mag',
+          base64: 'AAAA',
+          selectedFiles: [0],
+          saveDir: '/Downloads',
+        },
+        {
+          db,
+          taskManager,
+          adapter: adapter as never,
+          magnetTracker: magnetTracker as never as MagnetTracker,
+          publishTaskUpdate: () => {},
+          publishTaskUpdateNow: () => {},
+          finalNamePicker: finalNamePicker as never,
+          torrentMetaStore: torrentMetaStore as never,
+          runTaskMutation: runImmediately,
+          runExclusivePersistence: persistImmediately,
+        }
+      )
+    ).rejects.toMatchObject({ code: ErrorCode.TorrentParseFailed })
+    expect(magnetTracker.cancel).not.toHaveBeenCalled()
+    expect(adapter.addTorrent).not.toHaveBeenCalled()
+    expect(torrentMetaStore.persist).not.toHaveBeenCalled()
+    expect(mkdirMock).not.toHaveBeenCalled()
+  })
+
   it('does not create a container when torrent metadata persistence rejects', async () => {
     torrentMetaStore.persist.mockRejectedValueOnce(
       new Error('torrent metadata write failed')
@@ -478,7 +481,7 @@ describe('swapMagnetMetadataForBt', () => {
       swapMagnetMetadataForBt(
         {
           taskId: 'm-mag',
-          base64: 'BASE64TORRENT==',
+          base64: sampleTorrentBase64,
           selectedFiles: [0],
           saveDir: '/Downloads',
         },
@@ -535,7 +538,7 @@ describe('swapMagnetMetadataForBt', () => {
     }
     const input = {
       taskId: 'm-mag',
-      base64: 'BASE64TORRENT==',
+      base64: sampleTorrentBase64,
       selectedFiles: [0, 1],
       saveDir: '/Downloads',
       name: 'video.mp4',
@@ -598,7 +601,7 @@ describe('swapMagnetMetadataForBt', () => {
         swapMagnetMetadataForBt(
           {
             taskId: 'm-mag',
-            base64: 'BASE64TORRENT==',
+            base64: sampleTorrentBase64,
             selectedFiles: [0],
             saveDir: '/Downloads',
           },
@@ -655,7 +658,7 @@ describe('swapMagnetMetadataForBt', () => {
     }
     const input = {
       taskId: 'm-mag',
-      base64: 'BASE64TORRENT==',
+      base64: sampleTorrentBase64,
       selectedFiles: [0, 1],
       saveDir: '/Downloads',
       name: 'video.mp4',
@@ -715,7 +718,7 @@ describe('swapMagnetMetadataForBt', () => {
     await swapMagnetMetadataForBt(
       {
         taskId: 'm-mag',
-        base64: 'BASE64==',
+        base64: sampleTorrentBase64,
         selectedFiles: [0],
         saveDir: '/Downloads',
       },
@@ -750,7 +753,7 @@ describe('swapMagnetMetadataForBt', () => {
     const result = await swapMagnetMetadataForBt(
       {
         taskId: 'm-mag',
-        base64: 'BASE64TORRENT==',
+        base64: sampleTorrentBase64,
         selectedFiles: [0, 1],
         saveDir: '/Downloads',
         name: 'video.mp4',
@@ -822,7 +825,7 @@ describe('swapMagnetMetadataForBt', () => {
     const result = await swapMagnetMetadataForBt(
       {
         taskId: 'm-mag',
-        base64: 'BASE64TORRENT==',
+        base64: sampleTorrentBase64,
         selectedFiles: [0],
         saveDir: '/Downloads',
         name: 'Show',
@@ -879,7 +882,7 @@ describe('swapMagnetMetadataForBt', () => {
     await swapMagnetMetadataForBt(
       {
         taskId: 'm-mag',
-        base64: 'BASE64TORRENT==',
+        base64: sampleTorrentBase64,
         selectedFiles: [0],
         saveDir: '/Downloads',
       },
@@ -952,7 +955,7 @@ describe('swapMagnetMetadataForBt', () => {
     const swapPromise = swapMagnetMetadataForBt(
       {
         taskId: 'm-mag',
-        base64: 'BASE64TORRENT==',
+        base64: sampleTorrentBase64,
         selectedFiles: [0],
         saveDir: '/Downloads',
       },
@@ -1037,7 +1040,7 @@ describe('swapMagnetMetadataForBt', () => {
       swapMagnetMetadataForBt(
         {
           taskId: 'm-mag',
-          base64: 'BASE64TORRENT==',
+          base64: sampleTorrentBase64,
           selectedFiles: [0],
           saveDir: '/Downloads',
         },
@@ -1088,7 +1091,7 @@ describe('swapMagnetMetadataForBt', () => {
       swapMagnetMetadataForBt(
         {
           taskId: 'm-mag',
-          base64: 'BASE64TORRENT==',
+          base64: sampleTorrentBase64,
           selectedFiles: [0],
           saveDir: '/Downloads',
         },
@@ -1142,7 +1145,7 @@ describe('swapMagnetMetadataForBt', () => {
       swapMagnetMetadataForBt(
         {
           taskId: 'm-mag',
-          base64: 'BASE64TORRENT==',
+          base64: sampleTorrentBase64,
           selectedFiles: [0],
           saveDir: '/Downloads',
         },
@@ -1175,7 +1178,7 @@ describe('swapMagnetMetadataForBt', () => {
     )
   })
 
-  it('uses the final directory for unparsed metadata and persists BT recovery paths', async () => {
+  it('maps validated metadata into the final directory and persists BT recovery paths', async () => {
     // Mirrors createTaskHandler's BT branch. The pre-fix swap passed the bare
     // saveDir to aria2 (files loose in ~/Downloads, no in-flight container),
     // left finalPath=saveDir / finalName='' / torrentMetaPath=null — which
@@ -1184,7 +1187,7 @@ describe('swapMagnetMetadataForBt', () => {
     await swapMagnetMetadataForBt(
       {
         taskId: 'm-mag',
-        base64: 'BASE64==',
+        base64: sampleTorrentBase64,
         selectedFiles: [0],
         saveDir: '/Downloads',
         name: 'Movie',
@@ -1208,11 +1211,14 @@ describe('swapMagnetMetadataForBt', () => {
     const finalPath = '/Downloads/Movie'
     // The engine writes directly into the final container.
     expect(adapter.addTorrent).toHaveBeenCalledWith(
-      expect.objectContaining({ saveDir: finalPath })
+      expect.objectContaining({
+        saveDir: '/u/torrents/m-mag.torrent.state',
+        outputRoot: finalPath,
+      })
     )
-    expect(adapter.addTorrent.mock.calls[0][0].outputFilePaths).toBeUndefined()
+    expect(adapter.addTorrent.mock.calls[0][0].outputFilePaths).toHaveLength(3)
     // Container is pre-created so aria2's <dir>/<sha1>.torrent write succeeds.
-    expect(mkdirMock).toHaveBeenCalledWith(finalPath, {
+    expect(mkdirMock).toHaveBeenCalledWith('/u/torrents/m-mag.torrent.state', {
       recursive: true,
     })
 
@@ -1221,7 +1227,7 @@ describe('swapMagnetMetadataForBt', () => {
     expect(after?.instances[0].payload.btStorageLayout).toMatchObject({
       version: 2,
       strategy: 'direct',
-      torrentRootName: null,
+      torrentRootName: 'bundle',
     })
     // The download uses its final path from creation through completion.
     expect(after?.task.finalPath).toBe('/Downloads/Movie')
@@ -1268,7 +1274,8 @@ describe('swapMagnetMetadataForBt', () => {
     )
 
     const params = adapter.addTorrent.mock.calls[0][0]
-    expect(params.saveDir).toBe('/Selected')
+    expect(params.saveDir).toBe('/u/torrents/m-mag.torrent.state')
+    expect(params.outputRoot).toBe('/Selected')
     expect(db.getTask('m-mag')?.instances[0].diskPath).toBe(
       '/Selected/User friendly name.iso'
     )
@@ -1328,7 +1335,7 @@ describe('swapMagnetMetadataForBt', () => {
     await swapMagnetMetadataForBt(
       {
         taskId: 'm-mag',
-        base64: 'BASE64==',
+        base64: sampleTorrentBase64,
         selectedFiles: [0, 2, 3],
         saveDir: '/Downloads',
       },
@@ -1360,7 +1367,7 @@ describe('swapMagnetMetadataForBt', () => {
       swapMagnetMetadataForBt(
         {
           taskId: 'm-mag',
-          base64: 'BASE64TORRENT==',
+          base64: sampleTorrentBase64,
           selectedFiles: [0, 1],
           saveDir: '/Downloads',
           name: 'video.mp4',
@@ -1397,7 +1404,7 @@ describe('swapMagnetMetadataForBt', () => {
       swapMagnetMetadataForBt(
         {
           taskId: 'm-nonexistent',
-          base64: 'BASE64TORRENT==',
+          base64: sampleTorrentBase64,
           selectedFiles: [0],
           saveDir: '/Downloads',
         },
@@ -1430,7 +1437,7 @@ describe('swapMagnetMetadataForBt', () => {
     await swapMagnetMetadataForBt(
       {
         taskId: 'm-mag',
-        base64: 'BASE64==',
+        base64: sampleTorrentBase64,
         selectedFiles: [0],
         saveDir: '/Downloads',
       },
@@ -1460,7 +1467,7 @@ describe('swapMagnetMetadataForBt', () => {
     await swapMagnetMetadataForBt(
       {
         taskId: 'm-mag',
-        base64: 'BASE64==',
+        base64: sampleTorrentBase64,
         selectedFiles: [0],
         saveDir: '/Downloads',
         name: 'video.mp4',

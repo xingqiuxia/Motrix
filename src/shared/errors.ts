@@ -1,4 +1,6 @@
 export enum ErrorCode {
+  AppUpdateManaged = 'APP_UPDATE_MANAGED',
+  AppUpdateCheckFailed = 'APP_UPDATE_CHECK_FAILED',
   EngineStartFailed = 'ENGINE_START_FAILED',
   EngineConnectionLost = 'ENGINE_CONNECTION_LOST',
   EngineTimeout = 'ENGINE_TIMEOUT',
@@ -7,12 +9,15 @@ export enum ErrorCode {
   TaskCreateFailed = 'TASK_CREATE_FAILED',
   TaskSourceInvalid = 'TASK_SOURCE_INVALID',
   TaskNotFound = 'TASK_NOT_FOUND',
+  TaskFileNotFound = 'TASK_FILE_NOT_FOUND',
   TaskRevealFailed = 'TASK_REVEAL_FAILED',
   TaskOpenFailed = 'TASK_OPEN_FAILED',
+  TaskOpenAppFailed = 'TASK_OPEN_APP_FAILED',
   TaskNotRetryable = 'TASK_NOT_RETRYABLE',
   TaskPathTooLong = 'TASK_PATH_TOO_LONG',
   SessionRestoreFailed = 'SESSION_RESTORE_FAILED',
   SettingsInvalid = 'SETTINGS_INVALID',
+  PluginNetworkFailed = 'PLUGIN_NETWORK_FAILED',
   PluginTimeout = 'PLUGIN_TIMEOUT',
   PluginExecutionFailed = 'PLUGIN_EXECUTION_FAILED',
   PluginLoadFailed = 'PLUGIN_LOAD_FAILED',
@@ -26,6 +31,8 @@ export enum ErrorCode {
   PluginCircuitOpen = 'PLUGIN_CIRCUIT_OPEN',
   PluginRuntimeFault = 'PLUGIN_RUNTIME_FAULT',
   PluginDirNotConfigured = 'PLUGIN_DIR_NOT_CONFIGURED',
+  PluginSecurityBlocked = 'PLUGIN_SECURITY_BLOCKED',
+  PluginSecurityPending = 'PLUGIN_SECURITY_PENDING',
   // NAT Manager
   NatDiscoveryFailed = 'NAT_DISCOVERY_FAILED',
   NatMappingFailed = 'NAT_MAPPING_FAILED',
@@ -39,6 +46,7 @@ export enum ErrorCode {
   StunDetectionFailed = 'STUN_DETECTION_FAILED',
   // Torrent
   TorrentParseFailed = 'TORRENT_PARSE_FAILED',
+  TorrentCreateFailed = 'TORRENT_CREATE_FAILED',
   TorrentDuplicateConflict = 'TORRENT_DUPLICATE_CONFLICT',
   MagnetResolveFailed = 'MAGNET_RESOLVE_FAILED',
   MagnetResolveTimeout = 'MAGNET_RESOLVE_TIMEOUT',
@@ -77,6 +85,9 @@ export enum ErrorCode {
   GeoIPDownloadFailed = 'GEOIP_DOWNLOAD_FAILED',
   GeoIPSourceUnsupported = 'GEOIP_SOURCE_UNSUPPORTED',
   GeoIPDatabaseInvalid = 'GEOIP_DATABASE_INVALID',
+  FfmpegInstallBusy = 'FFMPEG_INSTALL_BUSY',
+  FfmpegInstallFailed = 'FFMPEG_INSTALL_FAILED',
+  FfmpegReleaseUnavailable = 'FFMPEG_RELEASE_UNAVAILABLE',
 }
 
 export enum DownloadErrorCode {
@@ -92,6 +103,7 @@ export enum DownloadErrorCode {
   TooManyRedirects = 'DL_TOO_MANY_REDIRECTS',
   ServerError = 'DL_SERVER_ERROR',
   BtMetadataFailed = 'DL_BT_METADATA_FAILED',
+  BtPortBindFailed = 'DL_BT_PORT_BIND_FAILED',
   BtTrackerError = 'DL_BT_TRACKER_ERROR',
 }
 

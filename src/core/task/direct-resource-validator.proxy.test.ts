@@ -24,8 +24,12 @@ import {
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { gzipSync } from 'node:zlib'
 import { Server as ProxyServer } from 'proxy-chain'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { Aria2Adapter } from '../engine/aria2/aria2-adapter'
+import type { Aria2RpcClient } from '../engine/aria2/aria2-rpc-client'
+import { DIRECT_RESOURCE_METADATA_PROFILE } from '../engine/engine-adapter'
 import { DirectResourceValidatorService } from './direct-resource-validator'
 
 const LOOPBACK_HOST = '127.0.0.1'
@@ -271,6 +275,11 @@ describe('DirectResourceValidatorService proxy runtime', () => {
         return
       }
       if (request.url === '/artifacts/latest') {
+        if (request.headers.authorization === '') {
+          response.writeHead(400)
+          response.end()
+          return
+        }
         response.writeHead(200, {
           'Content-Disposition': `attachment; filename="${REMOTE_FILENAME}"`,
           'Content-Length': '4096',
@@ -282,7 +291,7 @@ describe('DirectResourceValidatorService proxy runtime', () => {
       if (request.url === '/verify') {
         if (
           request.headers.range === 'bytes=0-0' &&
-          request.headers['if-range'] === '"proxy-release-v1"'
+          request.headers['if-range'] === undefined
         ) {
           response.writeHead(206, {
             'Content-Range': 'bytes 0-0/4096',
@@ -319,6 +328,28 @@ describe('DirectResourceValidatorService proxy runtime', () => {
           ETag: hasRedirectCookie ? '"cookie-v1"' : '"baseline-v1"',
         })
         response.end(body)
+        return
+      }
+      if (request.url === '/gzip-sensitive') {
+        const rawBody = Buffer.alloc(4096, 0x42)
+        const acceptEncoding = String(request.headers['accept-encoding'] ?? '')
+        if (/\bgzip\b/i.test(acceptEncoding)) {
+          const compressed = gzipSync(rawBody)
+          response.writeHead(200, {
+            'Content-Encoding': 'gzip',
+            'Content-Length': String(compressed.length),
+            ETag: '"gzip-variant-v1"',
+          })
+          response.end(compressed)
+          return
+        }
+        response.writeHead(200, {
+          'Accept-Ranges': 'bytes',
+          'Content-Length': String(rawBody.length),
+          'Content-Disposition': 'attachment; filename="installer.exe"',
+          ETag: '"identity-variant-v1"',
+        })
+        response.end(rawBody)
         return
       }
       response.writeHead(404)
@@ -373,13 +404,170 @@ describe('DirectResourceValidatorService proxy runtime', () => {
     expect(originRequests).toEqual(['GET /stable', 'GET /artifacts/latest'])
     expect(originHeaders[0]).toMatchObject({
       accept: '*/*',
-      'accept-encoding': 'deflate, gzip',
+      'accept-encoding': 'identity',
       'user-agent': 'Motrix/2.0',
       'want-digest': 'SHA-512;q=1, SHA-256;q=1, SHA;q=0.1',
     })
     expect(originHeaders[0]).not.toHaveProperty('accept-language')
     expect(originHeaders[0]).not.toHaveProperty('sec-fetch-mode')
   })
+
+  bundledAria2Test.each([
+    { headers: undefined, authorization: undefined },
+    {
+      headers: { aUtHoRiZaTiOn: 'Bearer explicit-task-token' },
+      authorization: 'Bearer explicit-task-token',
+    },
+  ])(
+    'probes and downloads artifacts without synthesizing Authorization ($authorization)',
+    async ({ headers, authorization }) => {
+      const outputDir = mkdtempSync(
+        path.join(os.tmpdir(), 'motrix-aria2-authorization-')
+      )
+      try {
+        const service = new DirectResourceValidatorService()
+        await expect(
+          service.probe(`${originUrl}/stable`, { headers })
+        ).resolves.toMatchObject({ filename: REMOTE_FILENAME })
+
+        const addUri = vi.fn<Aria2RpcClient['addUri']>(
+          async (uris, options = {}) => {
+            await new Promise<void>((resolve, reject) => {
+              execFile(
+                bundledAria2Path,
+                [
+                  '--no-conf=true',
+                  '--console-log-level=error',
+                  '--summary-interval=0',
+                  '--all-proxy=',
+                  '--http-proxy=',
+                  '--https-proxy=',
+                  ...Object.entries(options).flatMap(([name, value]) =>
+                    (Array.isArray(value) ? value : [value]).map(
+                      (entry) => `--${name}=${entry}`
+                    )
+                  ),
+                  ...uris,
+                ],
+                { timeout: 10_000 },
+                (error) => (error ? reject(error) : resolve())
+              )
+            })
+            return 'artifact-gid'
+          }
+        )
+        const adapter = new Aria2Adapter({
+          addUri,
+          onBtDownloadComplete: vi.fn(),
+          onDownloadComplete: vi.fn(),
+          onDownloadError: vi.fn(),
+        } as unknown as Aria2RpcClient)
+        adapter.setDirectResourceMetadataProfile(
+          DIRECT_RESOURCE_METADATA_PROFILE
+        )
+        await adapter.createDownload({
+          uris: [`${originUrl}/stable`],
+          saveDir: outputDir,
+          filename: 'artifact.zip',
+          headers,
+          directResourceMetadataProfile: DIRECT_RESOURCE_METADATA_PROFILE,
+        })
+
+        expect(readFileSync(path.join(outputDir, 'artifact.zip'))).toEqual(
+          Buffer.alloc(4096)
+        )
+        expect(originRequests).toEqual([
+          'GET /stable',
+          'GET /artifacts/latest',
+          'GET /stable',
+          'GET /artifacts/latest',
+        ])
+        for (const requestHeaders of originHeaders) {
+          if (authorization === undefined) {
+            expect(requestHeaders).not.toHaveProperty('authorization')
+          } else {
+            expect(requestHeaders.authorization).toBe(authorization)
+          }
+        }
+      } finally {
+        rmSync(outputDir, { recursive: true, force: true })
+      }
+    }
+  )
+
+  bundledAria2Test(
+    'keeps identity encoding for gzip-sensitive binary downloads across probe and aria2 (#2540)',
+    async () => {
+      const outputDir = mkdtempSync(
+        path.join(os.tmpdir(), 'motrix-aria2-identity-')
+      )
+      try {
+        // 验证探针与真实 aria2 下载均不请求 gzip，从而保留原始 Content-Length 与分片能力
+        const service = new DirectResourceValidatorService()
+        await expect(
+          service.probe(`${originUrl}/gzip-sensitive`)
+        ).resolves.toEqual({
+          filename: 'installer.exe',
+          validator: {
+            kind: 'strong-etag',
+            value: '"identity-variant-v1"',
+            contentLength: 4096,
+            capturedAt: expect.any(Number),
+          },
+        })
+
+        const addUri = vi.fn<Aria2RpcClient['addUri']>(
+          async (uris, options = {}) => {
+            await new Promise<void>((resolve, reject) => {
+              execFile(
+                bundledAria2Path,
+                [
+                  '--no-conf=true',
+                  '--console-log-level=error',
+                  '--summary-interval=0',
+                  '--all-proxy=',
+                  '--http-proxy=',
+                  '--https-proxy=',
+                  ...Object.entries(options).flatMap(([name, value]) =>
+                    (Array.isArray(value) ? value : [value]).map(
+                      (entry) => `--${name}=${entry}`
+                    )
+                  ),
+                  ...uris,
+                ],
+                { timeout: 10_000 },
+                (error) => (error ? reject(error) : resolve())
+              )
+            })
+            return 'identity-gid'
+          }
+        )
+        const adapter = new Aria2Adapter({
+          addUri,
+          onBtDownloadComplete: vi.fn(),
+          onDownloadComplete: vi.fn(),
+          onDownloadError: vi.fn(),
+        } as unknown as Aria2RpcClient)
+        adapter.setDirectResourceMetadataProfile(
+          DIRECT_RESOURCE_METADATA_PROFILE
+        )
+        await adapter.createDownload({
+          uris: [`${originUrl}/gzip-sensitive`],
+          saveDir: outputDir,
+          filename: 'installer.exe',
+          directResourceMetadataProfile: DIRECT_RESOURCE_METADATA_PROFILE,
+        })
+
+        expect(readFileSync(path.join(outputDir, 'installer.exe'))).toEqual(
+          Buffer.alloc(4096, 0x42)
+        )
+        expect(originHeaders[0]?.['accept-encoding']).toBe('identity')
+        expect(originHeaders[1]?.['accept-encoding']).toBeUndefined()
+      } finally {
+        rmSync(outputDir, { recursive: true, force: true })
+      }
+    }
+  )
 
   it('honors aria2 CIDR bypass without touching the configured proxy', async () => {
     const globalFetch = vi
@@ -548,11 +736,7 @@ describe('DirectResourceValidatorService proxy runtime', () => {
         originRequests.length = 0
         originHeaders.length = 0
         await expect(
-          runAria2Sequence('pinned-empty-cookie', [
-            'Cookie: ',
-            'Authorization: ',
-            'Accept: */*',
-          ])
+          runAria2Sequence('pinned-empty-cookie', ['Cookie: ', 'Accept: */*'])
         ).resolves.toEqual(['baseline-variant', 'baseline-variant'])
         expect(originRequests).toEqual([
           'GET /cookie-start',
@@ -560,9 +744,9 @@ describe('DirectResourceValidatorService proxy runtime', () => {
           'GET /cookie-final',
         ])
         expect(originHeaders.at(-1)).toMatchObject({
-          authorization: '',
           cookie: '',
         })
+        expect(originHeaders.at(-1)).not.toHaveProperty('authorization')
       } finally {
         rmSync(outputDir, { recursive: true, force: true })
       }
@@ -687,6 +871,7 @@ describe('DirectResourceValidatorService proxy runtime', () => {
             value: '"proxy-release-v1"',
             contentLength: 4096,
             capturedAt: expect.any(Number),
+            resourceUrlHash: expect.stringMatching(/^[a-f0-9]{64}$/),
           },
         })
         expect(output.globalFetchCalls).toBe(0)

@@ -11,13 +11,10 @@ import { projectTaskWindow, type TaskView } from '@renderer/lib/task-views'
 import { cn } from '@renderer/lib/utils'
 import { useTaskActions } from '@renderer/routes/downloads/inspector/use-task-actions'
 import { StatusPill } from '@renderer/routes/downloads/status-pill'
+import { mediaSelectionLabel } from '@shared/types/media-selection-task'
 import type { DownloadTask } from '@shared/types/task'
 import { TaskStatus } from '@shared/types/task'
-import {
-  canAttemptRetry,
-  canPause,
-  canResume,
-} from '@shared/types/task-actions'
+import { canOfferRetry, canPause, canResume } from '@shared/types/task-actions'
 import {
   getDownloadProgress,
   getMediaPhaseLabel,
@@ -121,13 +118,21 @@ function TaskQuickAction({
   const actions = useTaskActions(selected)
   const [pending, setPending] = useState(false)
   const pendingRef = useRef(false)
-  const action = actions.pauseCount
-    ? { label: t('panel.downloads.action.pause'), run: actions.onPause }
-    : actions.resumeCount
-      ? { label: t('panel.downloads.action.resume'), run: actions.onResume }
-      : actions.retryCount
-        ? { label: t('panel.downloads.action.retry'), run: actions.onRetry }
-        : null
+  const action =
+    actions.pauseCount || actions.pausing
+      ? {
+          label: t(
+            actions.pausing
+              ? 'panel.downloads.action.pausing'
+              : 'panel.downloads.action.pause'
+          ),
+          run: actions.onPause,
+        }
+      : actions.resumeCount
+        ? { label: t('panel.downloads.action.resume'), run: actions.onResume }
+        : actions.retryCount
+          ? { label: t('common.retry'), run: actions.onRetry }
+          : null
 
   if (!action) return null
 
@@ -148,9 +153,9 @@ function TaskQuickAction({
       type="button"
       variant="ghost"
       size="xs"
-      disabled={!enabled || pending}
+      disabled={!enabled || pending || actions.pausing}
       aria-label={`${action.label}: ${task.name}`}
-      aria-busy={pending || undefined}
+      aria-busy={pending || actions.pausing || undefined}
       onClick={() => void run()}
       className="relative z-20 col-start-2 row-start-1 me-1 h-7 min-w-11 px-1.5 text-[11px] font-medium text-muted-foreground hover:text-foreground motion-reduce:transition-none"
     >
@@ -184,7 +189,7 @@ function TaskRow({
   const { t, i18n } = useTranslation()
   const descriptionId = useId()
   const groupRef = useRef<HTMLDivElement | null>(null)
-  const phase = getMediaPhaseLabel(task)
+  const phase = mediaSelectionLabel(task) ?? getMediaPhaseLabel(task)
   const statusLabel = phase ? t(phase) : taskStatusLabel(task.status, t)
   let technicalDetail: string | null = null
   let presentation: RowPresentation
@@ -316,7 +321,7 @@ function TaskRow({
   const hasQuickAction =
     !summary &&
     view !== 'recent' &&
-    (canPause(task) || canResume(task) || canAttemptRetry(task))
+    (canPause(task) || canResume(task) || canOfferRetry(task))
   const hasProgress =
     presentation.progress !== null || presentation.indeterminate
   const progressPercent =
@@ -591,7 +596,7 @@ export function TasksTile({
             variant="outline"
             onClick={() => void source.retry()}
           >
-            {t('panel.dashboard.tasks.retry')}
+            {t('common.retry')}
           </Button>
         }
       >
@@ -654,7 +659,7 @@ export function TasksTile({
               type="button"
               data-testid="tasks-more"
               onClick={() => navigate(routeForView)}
-              className="flex h-6 w-full items-center rounded-md px-1 text-left text-[11px] leading-none font-medium text-muted-foreground outline-none transition-colors hover:bg-accent/45 hover:text-foreground focus-visible:bg-accent/45 focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 motion-reduce:transition-none"
+              className="flex h-6 w-full items-center rounded-md px-1 text-start text-[11px] leading-none font-medium text-muted-foreground outline-none transition-colors hover:bg-accent/45 hover:text-foreground focus-visible:bg-accent/45 focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 motion-reduce:transition-none"
             >
               {t('panel.dashboard.tasks.more', { count: overflowCount })}
             </button>

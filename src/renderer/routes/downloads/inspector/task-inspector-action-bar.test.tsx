@@ -37,7 +37,9 @@ vi.mock('@renderer/components/ui/toast', () => ({
 
 import '@renderer/lib/i18n'
 import { transport } from '@renderer/lib/transport'
+import { ErrorCode } from '@shared/errors'
 import { Commands } from '@shared/protocol/commands'
+import { TransportError } from '@shared/protocol/errors'
 import { Queries } from '@shared/protocol/queries'
 import { TaskInspectorActionBar } from './task-inspector-action-bar'
 
@@ -64,6 +66,89 @@ function makeTask(overrides: Partial<DownloadTask> = {}): DownloadTask {
 }
 
 describe('TaskInspectorActionBar', () => {
+  it('counts only the paused subset while keeping unrelated mixed-state actions available', async () => {
+    vi.mocked(transport.invoke).mockClear()
+    let finish!: (result: unknown) => void
+    vi.mocked(transport.invoke).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      })
+    )
+    const selected = [
+      makeTask({ id: 'active-a', type: TaskType.Bt }),
+      makeTask({ id: 'active-b', type: TaskType.Bt }),
+      makeTask({ id: 'already-paused', status: TaskStatus.Paused }),
+      makeTask({ id: 'completed', status: TaskStatus.Completed }),
+      makeTask({ id: 'failed', status: TaskStatus.Error }),
+    ]
+    const view = render(
+      <TaskInspectorActionBar selected={selected} onClose={vi.fn()} />
+    )
+    fireEvent.click(screen.getByRole('button', { name: /^Pause\s*\(2\)$/ }))
+    expect(
+      screen.getByRole('button', { name: /^Pausing…\s*\(2\)$/ })
+    ).toHaveProperty('disabled', true)
+    expect(transport.invoke).toHaveBeenCalledWith(Commands.PauseTasks, [
+      'active-a',
+      'active-b',
+    ])
+    // An early snapshot for one member must not unlock its Resume button.
+    const updated = selected.map((task) =>
+      task.id === 'active-a' ? { ...task, status: TaskStatus.Paused } : task
+    )
+    view.rerender(
+      <TaskInspectorActionBar selected={updated} onClose={vi.fn()} />
+    )
+    const resume = screen.getByRole('button', { name: /^Resume\s*\(1\)$/ })
+    expect(resume).toHaveProperty('disabled', false)
+    fireEvent.click(resume)
+    await waitFor(() =>
+      expect(transport.invoke).toHaveBeenCalledWith(Commands.ResumeTasks, [
+        'already-paused',
+      ])
+    )
+    finish({
+      succeeded: ['active-a'],
+      failed: [{ taskId: 'active-b', reason: 'test pause failed' }],
+    })
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: /^Pause\s*\(1\)$/ })
+      ).toHaveProperty('disabled', false)
+    )
+    expect(
+      screen.getByRole('button', { name: /^Resume\s*\(2\)$/ })
+    ).toHaveProperty('disabled', false)
+  })
+
+  it('disables pause immediately and permits a retry after a failed request', async () => {
+    vi.mocked(transport.invoke).mockClear()
+    let reject!: (error: Error) => void
+    vi.mocked(transport.invoke).mockReturnValueOnce(
+      new Promise((_resolve, fail) => {
+        reject = fail
+      })
+    )
+    render(
+      <TaskInspectorActionBar
+        selected={[makeTask({ type: TaskType.Bt })]}
+        onClose={vi.fn()}
+      />
+    )
+    const button = screen.getByRole('button', { name: 'Pause' })
+    fireEvent.click(button)
+    expect(button).toHaveProperty('disabled', true)
+    expect(button.textContent).toContain('Pausing…')
+    fireEvent.click(button)
+    expect(transport.invoke).toHaveBeenCalledTimes(1)
+    expect(transport.invoke).toHaveBeenCalledWith(Commands.PauseTasks, ['t1'])
+    reject(new Error('connection lost'))
+    await waitFor(() => expect(button).toHaveProperty('disabled', false))
+    expect(button.textContent).toContain('Pause')
+    fireEvent.click(button)
+    await waitFor(() => expect(transport.invoke).toHaveBeenCalledTimes(2))
+  })
+
   it('opens a completed file from the inspector and allows retry after failure', async () => {
     vi.mocked(transport.invoke).mockClear()
     let reject!: (error: Error) => void
@@ -86,12 +171,15 @@ describe('TaskInspectorActionBar', () => {
       taskId: 't1',
     })
     expect(button).toHaveProperty('disabled', true)
-    reject(new Error('File no longer exists'))
+    reject(
+      new TransportError(ErrorCode.TaskOpenAppFailed, 'Application removed')
+    )
     await waitFor(() =>
       expect(toastAddMock).toHaveBeenCalledWith(
         expect.objectContaining({
           title: 'Could not open file',
-          description: 'File no longer exists',
+          description:
+            'The system could not open this file. Check that its default app is still installed, or use Open folder to choose another app.',
           type: 'error',
         })
       )
@@ -189,14 +277,14 @@ describe('TaskInspectorActionBar', () => {
     expect(screen.getByText('Retry')).toBeDefined()
   })
 
-  it('Error single (HTTP): hides Retry — the replay inputs are not persisted', () => {
+  it('Error single (HTTP): offers Retry to collect the missing parameters', () => {
     render(
       <TaskInspectorActionBar
         selected={[makeTask({ status: TaskStatus.Error })]}
         onClose={vi.fn()}
       />
     )
-    expect(screen.queryByText('Retry')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeDefined()
   })
 
   it('Finalizing single: renders Pause and Remove disabled', () => {
@@ -377,7 +465,7 @@ describe('TaskInspectorActionBar', () => {
         />
       )
       const copyButton = screen.getByRole('button', { name: /Copy URL/ })
-      expect(copyButton.querySelector('.lucide-copy')).not.toBeNull()
+      expect(copyButton.querySelector('[data-icon="copy"]')).not.toBeNull()
 
       fireEvent.click(copyButton)
       await waitFor(() =>
@@ -385,7 +473,7 @@ describe('TaskInspectorActionBar', () => {
           'https://example.com/file.zip'
         )
       )
-      expect(copyButton.querySelector('.lucide-check')).not.toBeNull()
+      expect(copyButton.querySelector('[data-icon="check"]')).not.toBeNull()
     })
 
     it('BT task with infoHash copies a magnet URI carrying name + trackers', async () => {
@@ -501,8 +589,39 @@ describe('TaskInspectorActionBar', () => {
 
       await waitFor(() => expect(toastAddMock).toHaveBeenCalledTimes(1))
       expect(navigator.clipboard.writeText).not.toHaveBeenCalled()
-      expect(copyButton.querySelector('.lucide-copy')).not.toBeNull()
-      expect(copyButton.querySelector('.lucide-check')).toBeNull()
+      expect(copyButton.querySelector('[data-icon="copy"]')).not.toBeNull()
+      expect(copyButton.querySelector('[data-icon="check"]')).toBeNull()
+    })
+
+    it('renders Re-download button for completed task and triggers re-download on click', async () => {
+      const task = makeTask({
+        id: 'completed-1',
+        status: TaskStatus.Completed,
+      })
+      ;(transport.invoke as ReturnType<typeof vi.fn>).mockImplementation(
+        async (channel) => {
+          if (channel === Queries.CheckTaskFileExists) {
+            return { exists: false }
+          }
+          return { ok: true }
+        }
+      )
+
+      render(<TaskInspectorActionBar selected={[task]} onClose={vi.fn()} />)
+
+      const redownloadButton = screen.getByRole('button', {
+        name: /Re-download/,
+      })
+      expect(redownloadButton).toBeDefined()
+
+      fireEvent.click(redownloadButton)
+
+      await waitFor(() => {
+        expect(transport.invoke).toHaveBeenCalledWith(
+          Queries.CheckTaskFileExists,
+          { taskId: 'completed-1' }
+        )
+      })
     })
   })
 })

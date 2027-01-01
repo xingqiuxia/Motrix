@@ -2,12 +2,15 @@ import { applyRendererLocale } from '@renderer/lib/i18n'
 import { transport } from '@renderer/lib/transport'
 import {
   DEFAULT_LOCALE,
+  isSupportedLocale,
   SUPPORTED_LOCALE_CODES,
   type SupportedLocale,
 } from '@shared/constants/locales'
 import { Queries } from '@shared/protocol/queries'
 
-export type RendererWindowId = 'main' | 'add-task' | 'onboarding'
+export type { WindowId as RendererWindowId } from '@shared/types/window'
+
+import type { WindowId as RendererWindowId } from '@shared/types/window'
 
 interface LanguageState {
   language?: unknown
@@ -17,11 +20,14 @@ interface SettingsState {
   app?: LanguageState
 }
 
-function languageFromState(
+export function languageFromState(
   windowId: RendererWindowId,
   state: unknown
 ): string | undefined {
   if (!state || typeof state !== 'object') return undefined
+
+  const resolved = (state as { resolvedLanguage?: unknown }).resolvedLanguage
+  if (isSupportedLocale(resolved)) return resolved
 
   const language =
     windowId === 'onboarding'

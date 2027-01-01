@@ -1,14 +1,9 @@
 import { AddTaskForm } from '@renderer/components/add-task/add-task-form'
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from '@renderer/components/ui/dialog'
-import { WindowChromeCaptionIcon } from '@renderer/components/window-chrome/window-chrome'
+import { TaskFormDialog } from '@renderer/components/task-form-dialog'
+import { Dialog } from '@renderer/components/ui/dialog'
 import { MenuConfirmation } from '@renderer/features/application-menu/menu-confirmation'
 import { WebDirectoryPickerDialog } from '@renderer/features/web-directory-picker/web-directory-picker-dialog'
+import { useExitSnapshot } from '@renderer/hooks/use-exit-snapshot'
 import { showMagnetFileSelection } from '@renderer/lib/open-magnet-file-selection'
 import { transport } from '@renderer/lib/transport'
 import { PlatformServicesProvider } from '@renderer/platform/services'
@@ -22,18 +17,26 @@ import {
 } from '@shared/constants/add-task'
 import { Events } from '@shared/protocol/events'
 import {
+  addTaskModeToFormDefaults,
   magnetFileSelectionPayloadSchema,
   magnetFileSelectionSettledPayloadSchema,
   protocolTorrentFilePayloadSchema,
   setAddTaskModeEventPayloadSchema,
-  urlParamsToFormDefaults,
 } from '@shared/schemas/add-task'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router'
 import { useAdaptiveDialogHeight } from './use-adaptive-dialog-height'
 import { useAddTaskDialogStore } from './use-add-task-dialog-store'
 import { usePendingMagnetSelection } from './use-pending-magnet-selection'
+
+const IntegrationSettings = lazy(async () => ({
+  default: (
+    await import(
+      '@renderer/routes/settings/cards/integration/integration-dialog'
+    )
+  ).IntegrationDialog,
+}))
 
 export function AddTaskDialogHost() {
   const { t } = useTranslation()
@@ -41,12 +44,18 @@ export function AddTaskDialogHost() {
   const revision = useAddTaskDialogStore((s) => s.revision)
   const torrentFiles = useAddTaskDialogStore((s) => s.torrentFiles)
   const [draft, setDraft] = useState({ dirty: false, busy: false })
+  const [mediaSettingsOpen, setMediaSettingsOpen] = useState(false)
   const [discard, setDiscard] = useState(false)
   const onDraftStateChange = useCallback(
     (dirty: boolean, busy: boolean) => setDraft({ dirty, busy }),
     []
   )
   const prefill = useAddTaskDialogStore((s) => s.prefill)
+  const presentation = useExitSnapshot(open, {
+    revision,
+    prefill,
+    torrentFiles,
+  })
   const openWith = useAddTaskDialogStore((s) => s.openWith)
   const close = useAddTaskDialogStore((s) => s.close)
   const requestClose = useCallback(() => {
@@ -58,15 +67,16 @@ export function AddTaskDialogHost() {
     if (!open) {
       setDraft({ dirty: false, busy: false })
       setDiscard(false)
+      setMediaSettingsOpen(false)
     }
   }, [open])
   const navigate = useNavigate()
-  const dialogRef = useRef<HTMLDivElement>(null)
+  const [dialog, setDialog] = useState<HTMLDivElement | null>(null)
   const {
     height: dialogHeight,
     resetHeight: resetDialogHeight,
     scheduleMeasurement: scheduleDialogHeightMeasurement,
-  } = useAdaptiveDialogHeight(dialogRef, {
+  } = useAdaptiveDialogHeight(dialog, {
     collapsedHeight: ADD_TASK_COLLAPSED_HEIGHT,
     maxHeight: ADD_TASK_MAX_HEIGHT,
     open,
@@ -141,7 +151,7 @@ export function AddTaskDialogHost() {
     const onSetMode = (...args: unknown[]) => {
       const p = setAddTaskModeEventPayloadSchema.safeParse(args[0])
       if (!p.success) return
-      openWith(urlParamsToFormDefaults(p.data))
+      openWith(addTaskModeToFormDefaults(p.data))
     }
 
     transport.on(Events.MagnetFileSelection, onMagnet)
@@ -159,42 +169,43 @@ export function AddTaskDialogHost() {
   return (
     <>
       <Dialog open={open} onOpenChange={(v) => !v && requestClose()}>
-        <DialogContent
-          ref={dialogRef}
-          showCloseButton={false}
-          overlayClassName="transition-opacity duration-150 data-open:animate-none data-closed:animate-none data-starting-style:opacity-0 data-ending-style:opacity-0"
-          className="flex w-[calc(100%-2rem)] max-w-[640px] flex-col gap-0 overflow-hidden p-0 transition-[height] duration-200 ease-out motion-reduce:transition-none sm:max-w-[640px]"
-          style={{
-            height: dialogHeight,
-            maxHeight: `min(${ADD_TASK_MAX_HEIGHT}px, calc(100vh - 2rem))`,
-          }}
+        <TaskFormDialog
+          contentRef={setDialog}
+          title={t('task.add.title')}
+          busy={draft.busy}
+          height={dialogHeight}
         >
-          <DialogHeader className="h-10 shrink-0 justify-center px-4 pe-14">
-            <DialogTitle className="pt-[14px] text-[13px] font-semibold">
-              {t('task.add.title')}
-            </DialogTitle>
-          </DialogHeader>
           <PlatformServicesProvider services={webServices}>
             <AddTaskForm
-              key={revision}
-              defaultValues={prefill}
-              initialTorrentFiles={torrentFiles}
+              active={open && !mediaSettingsOpen}
+              onOpenMediaSettings={() => setMediaSettingsOpen(true)}
+              key={presentation.revision}
+              defaultValues={presentation.prefill}
+              initialTorrentFiles={presentation.torrentFiles}
               onDraftStateChange={onDraftStateChange}
+              onMediaSelectionClosed={() => {
+                close()
+                void navigate('/downloads/all')
+              }}
               onSubmitSuccess={onSubmitSuccess}
               onCancel={requestClose}
               onAdvancedOpenChange={onAdvancedOpenChange}
               presentation="dialog"
               subscribeEvents={false}
             />
+            {open && mediaSettingsOpen && (
+              <Suspense fallback={null}>
+                <IntegrationSettings
+                  open
+                  focusMedia
+                  onClose={() => setMediaSettingsOpen(false)}
+                  labelKey="settings.cards.integration.title"
+                  descKey="settings.cards.integration.desc"
+                />
+              </Suspense>
+            )}
           </PlatformServicesProvider>
-          <DialogClose
-            disabled={draft.busy}
-            aria-label={t('chrome.close')}
-            className="app-no-drag absolute top-3.5 right-3.5 flex size-7 shrink-0 items-center justify-center rounded-md border-0 bg-transparent text-foreground outline-none transition-colors [&>svg]:opacity-65 hover:bg-accent hover:text-accent-foreground hover:[&>svg]:opacity-90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:[&>svg]:opacity-90 dark:hover:bg-accent/50"
-          >
-            <WindowChromeCaptionIcon name="close" />
-          </DialogClose>
-        </DialogContent>
+        </TaskFormDialog>
       </Dialog>
       <MenuConfirmation
         request={

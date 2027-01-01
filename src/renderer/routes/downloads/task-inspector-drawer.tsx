@@ -1,6 +1,16 @@
 import { CopyButton } from '@renderer/components/desktop-kit/copy-button'
 import { InspectorDrawer } from '@renderer/components/desktop-kit/inspector-drawer'
+import { MiddleEllipsis } from '@renderer/components/desktop-kit/middle-ellipsis'
 import type { SelectionStore } from '@renderer/components/desktop-kit/selection/types'
+import {
+  ActivityIcon,
+  DiskIcon,
+  FilesIcon,
+  InfoIcon,
+  PeersIcon,
+  PiecesIcon,
+  TrackerIcon,
+} from '@renderer/components/icons'
 import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -15,21 +25,18 @@ import {
   TabsList,
   TabsTrigger,
 } from '@renderer/components/ui/tabs'
+import { LegacyFreshDownload } from '@renderer/features/legacy-import/legacy-fresh-download'
 import { createTaskInspectorActivitySnapshotCache } from '@renderer/hooks/use-task-inspector-activity'
+import { revealTaskFolder } from '@renderer/lib/open-task-file'
 import { transport } from '@renderer/lib/transport'
-import { Commands } from '@shared/protocol/commands'
+import { hasHostFileActions } from '@renderer/platform/nas'
+import { formatNativePath } from '@shared/lib/path-display'
 import type { DownloadTask } from '@shared/types/task'
 import { TaskType } from '@shared/types/task'
-import { canInspectPieces } from '@shared/types/task-actions'
 import {
-  Files,
-  Grid3x3,
-  HardDrive,
-  Info,
-  RadioTower,
-  SquareActivity,
-  UsersRound,
-} from 'lucide-react'
+  canInspectPieces,
+  isLegacyImportInactive,
+} from '@shared/types/task-actions'
 import { useCallback, useLayoutEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ActivityTab } from './inspector/activity-tab'
@@ -50,6 +57,8 @@ export interface TaskInspectorDrawerProps {
   tasks: readonly DownloadTask[]
   /** Bounded portal target. The inspector overlays the list without resizing it. */
   container: HTMLElement | null
+  bottomInset?: number
+  maxHeight?: number
   onDismiss?: () => void
 }
 
@@ -57,6 +66,8 @@ export function TaskInspectorDrawer({
   selection,
   tasks,
   container,
+  bottomInset,
+  maxHeight,
   onDismiss,
 }: TaskInspectorDrawerProps) {
   const { t } = useTranslation()
@@ -65,6 +76,10 @@ export function TaskInspectorDrawer({
   const snap = useDownloadsView((s) => s.inspectorSnap)
   const setSnap = useDownloadsView((s) => s.setInspectorSnap)
   const single = selected.length === 1 ? selected[0] : null
+  const taskPath = formatNativePath(
+    single?.finalPath || single?.diskPath || '',
+    transport.platform
+  )
   const isBt = single?.type === TaskType.Bt || single?.type === TaskType.Magnet
   const showPieces = single !== null && canInspectPieces(single)
   const subtab = useDownloadsView((s) => s.inspectorTab)
@@ -95,6 +110,8 @@ export function TaskInspectorDrawer({
   return (
     <InspectorDrawer
       container={container}
+      bottomInset={bottomInset}
+      maxHeight={maxHeight}
       open={open}
       snap={snap}
       onSnapChange={setSnap}
@@ -134,32 +151,30 @@ export function TaskInspectorDrawer({
                       </span>
                     </div>
 
-                    {__MOTRIX_TARGET__ === 'electron' &&
-                      canRevealTaskFolder(single) && (
-                        <div className="min-w-0 flex items-center gap-1 text-xs text-muted-foreground">
-                          <Button
-                            className="min-w-0 flex-1 justify-start overflow-hidden text-muted-foreground hover:no-underline cursor-pointer"
-                            variant="secondary"
-                            size="xs"
-                            dir="ltr"
-                            onClick={() =>
-                              transport.invoke(Commands.RevealInFolder, {
-                                taskId: single.id,
-                              })
-                            }
-                          >
-                            <HardDrive className="mr-1 size-3.5 shrink-0 text-muted-foreground" />
-                            <span className="truncate">
-                              {single.finalPath || single.diskPath}
-                            </span>
-                          </Button>
-                          <CopyButton
-                            variant="ghost"
-                            className="ml-1 h-4.5 w-4.5 shrink-0 rounded-md p-0 has-[>svg]:px-0 [&_svg:not([class*='size-'])]:size-3"
-                            content={single.finalPath || single.diskPath}
+                    {hasHostFileActions() && canRevealTaskFolder(single) && (
+                      <div className="min-w-0 flex items-center gap-1 text-xs text-muted-foreground">
+                        <Button
+                          className="min-w-0 flex-1 justify-start overflow-hidden text-muted-foreground hover:no-underline cursor-pointer"
+                          variant="secondary"
+                          size="xs"
+                          dir="ltr"
+                          onClick={() => revealTaskFolder(single, t)}
+                        >
+                          <DiskIcon className="me-1 size-3.5 shrink-0 text-muted-foreground" />
+                          <MiddleEllipsis
+                            text={taskPath}
+                            maxChars={64}
+                            className="font-sans!"
                           />
-                        </div>
-                      )}
+                        </Button>
+                        <CopyButton
+                          variant="ghost"
+                          aria-label={t('panel.downloads.action.copyPath')}
+                          className="ms-1 h-4.5 w-4.5 shrink-0 rounded-md p-0 has-[>svg]:px-0 [&_svg:not([class*='size-'])]:size-3"
+                          content={taskPath}
+                        />
+                      </div>
+                    )}
                   </div>
                   <StatusPill status={single.status} task={single} />
                 </div>
@@ -174,7 +189,7 @@ export function TaskInspectorDrawer({
                       aria-label={t('panel.downloads.inspector.tab.overview')}
                       title={t('panel.downloads.inspector.tab.overview')}
                     >
-                      <Info className="size-3.5" />
+                      <InfoIcon className="size-3.5" />
                     </TabsTrigger>
                     <TabsTrigger
                       value="files"
@@ -182,7 +197,7 @@ export function TaskInspectorDrawer({
                       aria-label={t('panel.downloads.inspector.tab.files')}
                       title={t('panel.downloads.inspector.tab.files')}
                     >
-                      <Files className="size-3.5" />
+                      <FilesIcon className="size-3.5" />
                     </TabsTrigger>
                     {showPieces && (
                       <TabsTrigger
@@ -191,7 +206,7 @@ export function TaskInspectorDrawer({
                         aria-label={t('panel.downloads.inspector.tab.pieces')}
                         title={t('panel.downloads.inspector.tab.pieces')}
                       >
-                        <Grid3x3 className="size-3.5" />
+                        <PiecesIcon className="size-3.5" />
                       </TabsTrigger>
                     )}
                     {isBt && (
@@ -201,7 +216,7 @@ export function TaskInspectorDrawer({
                         aria-label={t('panel.downloads.inspector.tab.peers')}
                         title={t('panel.downloads.inspector.tab.peers')}
                       >
-                        <UsersRound className="size-3.5" />
+                        <PeersIcon className="size-3.5" />
                       </TabsTrigger>
                     )}
                     {isBt && (
@@ -211,7 +226,7 @@ export function TaskInspectorDrawer({
                         aria-label={t('panel.downloads.inspector.tab.trackers')}
                         title={t('panel.downloads.inspector.tab.trackers')}
                       >
-                        <RadioTower className="size-3.5" />
+                        <TrackerIcon className="size-3.5" />
                       </TabsTrigger>
                     )}
                     <TabsTrigger
@@ -220,21 +235,30 @@ export function TaskInspectorDrawer({
                       aria-label={t('panel.downloads.inspector.tab.activity')}
                       title={t('panel.downloads.inspector.tab.activity')}
                     >
-                      <SquareActivity className="size-3.5" />
+                      <ActivityIcon className="size-3.5" />
                     </TabsTrigger>
                   </TabsList>
                   <TabsContent value="overview" className="min-h-0">
+                    {hasHostFileActions() && isLegacyImportInactive(single) && (
+                      <div className="mb-4">
+                        <LegacyFreshDownload task={single} />
+                      </div>
+                    )}
                     <OverviewTab
                       task={single}
                       snapshotCache={activitySnapshotCache}
                     />
                   </TabsContent>
                   <TabsContent value="files" className="min-h-0">
-                    <FilesTab key={single.id} task={single} />
+                    {open && activeSubtab === 'files' && (
+                      <FilesTab key={single.id} task={single} />
+                    )}
                   </TabsContent>
                   {showPieces && (
                     <TabsContent value="pieces" className="min-h-0">
-                      <PiecesTab task={single} />
+                      {open && activeSubtab === 'pieces' && (
+                        <PiecesTab task={single} />
+                      )}
                     </TabsContent>
                   )}
                   {isBt && (

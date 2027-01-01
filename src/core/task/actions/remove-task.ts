@@ -1,10 +1,21 @@
 import path from 'node:path'
+import {
+  getLegacyHttpBindingInput,
+  hasLegacyImport,
+} from '@core/legacy-import/legacy-task-policy'
+import {
+  matchesSubtitleFile,
+  type SubtitleFile,
+} from '@core/media/subtitle-files'
 import { AppError, ErrorCode } from '@shared/errors'
 import { Events } from '@shared/protocol/events'
+import { legacyBtActivationSchema } from '@shared/schemas/legacy-bt-activation'
+import { mediaSelectionPhase } from '@shared/types/media-selection-task'
 import {
   type DownloadTask,
   TaskInstancePhase,
   TaskStatus,
+  TaskType,
 } from '@shared/types/task'
 import { isStoppedTaskStatus } from '@shared/types/task-actions'
 import type {
@@ -23,6 +34,7 @@ import {
   getBtDirectStorageLayout,
   parseBtFileLayout,
 } from '../bt-storage-layout'
+import { stopRestoredHttpRetry } from '../direct-task-retry'
 import type { FileCleanupService } from '../file-cleanup-service'
 import type { MediaMetaStore } from '../media-meta-store'
 import { getMediaMetaPath } from '../media-task-files'
@@ -38,6 +50,7 @@ export interface RemoveTaskDeps extends TaskActionDeps {
   runTaskMutation: NonNullable<TaskActionDeps['runTaskMutation']>
   taskPersistence: Pick<SessionManager, 'runExclusivePersistence'>
   fileCleanupService: FileCleanupService
+  fileCleanupForTask?: (task: DownloadTask) => FileCleanupService
   torrentMetaStore: TorrentMetaStore
   mediaMetaStore?: Pick<MediaMetaStore, 'remove'>
   // Structural slice of MotrixDatabase. Removal needs `deleteTask` for
@@ -45,6 +58,7 @@ export interface RemoveTaskDeps extends TaskActionDeps {
   // `getTask` and writes the quarantine tombstone via
   // `saveTaskWithInstances`.
   db: {
+    listSubtitleFiles?(id: string): SubtitleFile[]
     deleteTask(motrixId: string): void
     getTask(motrixId: string): TaskWithInstances | null
     saveTaskWithInstances(payload: TaskWithInstances): void
@@ -57,6 +71,7 @@ export interface RemoveTaskDeps extends TaskActionDeps {
    * bridge runtime — undefined outside it, in which case media removal falls
    * back to a plain row delete (no engine handle to leak anyway).
    */
+  discardMediaSelection?: (id: string) => void
   cancelMedia?: (taskId: string) => Promise<void>
 }
 
@@ -104,6 +119,11 @@ async function removeTaskUnderMutation(
       'Cannot remove task while it is being finalized'
     )
   }
+  if (options.deleteWithFiles && !mediaSelectionPhase(task)) {
+    await deps.authorizeTaskRemoval?.(task)
+    if (deps.fileCleanupForTask)
+      deps = { ...deps, fileCleanupService: deps.fileCleanupForTask(task) }
+  }
 
   // Both removal paths delete the durable parent row under one
   // exclusive-persistence window, with the Inspector Activity deletion
@@ -117,6 +137,83 @@ async function removeTaskUnderMutation(
         publish()
       }
     })
+
+  if (mediaSelectionPhase(task)) {
+    const discard = deps.discardMediaSelection
+    if (!discard) throw new Error('Media selection removal unavailable')
+    // Pending page tasks have neither an engine handle nor files to remove.
+    await deleteParentBarrier(() => discard(taskId))
+    return
+  }
+  // Imported paths belong to v1; every removal request is metadata-only.
+  if (hasLegacyImport(task)) {
+    const pair = deps.db.getTask(taskId)
+    const candidate = (
+      task.type === TaskType.Http
+        ? task.instances[0]?.payload.legacyHttpActivation
+        : task.instances[0]?.payload.legacyBtActivation
+    ) as { engineTaskId?: unknown } | undefined
+    // Even an uncertain paused add belongs to this migration. Confirm its absence
+    // before deleting the sole durable owner; original payloads are never cleanup targets.
+    const gid =
+      typeof candidate?.engineTaskId === 'string' &&
+      /^[a-f0-9]{16}$/.test(candidate.engineTaskId)
+        ? candidate.engineTaskId
+        : task.engineTaskId
+    if (gid) {
+      const engine = await deps.adapter.getTaskStatus(gid)
+      if (engine) {
+        const verifyBinding = async (): Promise<boolean> => {
+          if (!pair) return false
+          if (task.type === TaskType.Http) {
+            const input = getLegacyHttpBindingInput(task)
+            return Boolean(
+              input && (await deps.adapter.verifyLegacyHttpBinding?.(input))
+            )
+          }
+          const intent = legacyBtActivationSchema.safeParse(candidate)
+          return Boolean(
+            intent.success &&
+              (await deps.adapter.verifyLegacyBtBinding?.({
+                engineTaskId: intent.data.engineTaskId,
+                saveDir: intent.data.saveDir,
+                infoHash: intent.data.expected.infoHash ?? '',
+                files: intent.data.files,
+                selectedFiles: intent.data.selectedFiles,
+                trackers: intent.data.trackers,
+                isPrivate: intent.data.isPrivate,
+              }))
+          )
+        }
+        if (!(await verifyBinding()))
+          throw new AppError(
+            ErrorCode.InvalidSelection,
+            'legacyImport.errors.activationUncertain'
+          )
+        if (!isStoppedTaskStatus(engine.status)) {
+          try {
+            await deps.adapter.forceRemoveTask(gid)
+          } catch (error) {
+            // Verification can finish between tellStatus and forceRemove. A
+            // stopped row is purged directly; a live/unknown owner is retained.
+            const stopped = await deps.adapter.getTaskStatus(gid)
+            if (
+              stopped &&
+              (!isStoppedTaskStatus(stopped.status) || !(await verifyBinding()))
+            )
+              throw error
+          }
+        }
+        await deps.adapter.removeDownloadResult(gid)
+      }
+    }
+    await deleteParentBarrier(() => {
+      deps.db.deleteTask(taskId)
+      deps.taskManager.remove(taskId)
+    })
+    deps.publishTaskUpdate()
+    return
+  }
 
   // Plan B Task 4: magnet metadata pending removal — delegate cleanup
   // to MagnetTracker which knows about the metadata temp dir and the
@@ -214,7 +311,9 @@ async function removeTaskUnderMutation(
 
   if (task.engineTaskId) {
     let forceRemoveError: unknown
-    if (!isStoppedTaskStatus(task.status)) {
+    if (isStoppedTaskStatus(task.status)) {
+      await stopRestoredHttpRetry(task, deps.adapter)
+    } else {
       // removeDownloadResult only accepts stopped/error/complete rows. First
       // force active/waiting/paused/seeding work out of those live sets.
       // Aria2Adapter treats only an explicit not-found as idempotent; transport
@@ -263,6 +362,16 @@ async function removeTaskUnderMutation(
     isSafeCleanupPath(task.diskPath, task.saveDir)
 
   if (shouldDeleteFiles) {
+    for (const file of deps.db.listSubtitleFiles?.(taskId) ?? []) {
+      if (
+        path.dirname(file.path) === path.dirname(task.finalPath) &&
+        isSafeCleanupPath(file.path, task.saveDir) &&
+        !isClaimedByOtherTask(file.path, taskId, deps) &&
+        (await matchesSubtitleFile(file))
+      ) {
+        await deps.fileCleanupService.cleanup(file.path, TaskType.Http)
+      }
+    }
     await cleanupReservedOutputs(task, deps)
     await (getBtDirectStorageLayout(task)?.multiFile === false &&
     !isClaimedByOtherTask(`${task.diskPath}.aria2`, task.id, deps)

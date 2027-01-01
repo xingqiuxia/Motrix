@@ -1,6 +1,7 @@
 import type { CDPSession, ElectronApplication, Page } from '@playwright/test'
 import type { SupportedLocale } from '@shared/constants/locales'
-import { expect, test } from './fixtures/electron-app'
+import { Queries } from '@shared/protocol/queries'
+import { expect, test, waitForQueryHandlers } from './fixtures/electron-app'
 
 interface ActivitySpan {
   w: 1 | 2 | 3 | 4
@@ -267,7 +268,7 @@ async function seedRichActivityHistory(
 async function readActivityFixtureProfile(
   page: Page
 ): Promise<ActivityFixtureProfile> {
-  return page.evaluate(async () => {
+  return page.evaluate(async (channel) => {
     const api = (
       window as unknown as {
         motrix?: {
@@ -293,7 +294,7 @@ async function readActivityFixtureProfile(
         toMs: cursor.getTime(),
       })
     }
-    const snapshot = (await api.invoke('query:getTaskActivity', {
+    const snapshot = (await api.invoke(channel, {
       days,
     })) as {
       days: Array<{
@@ -321,7 +322,7 @@ async function readActivityFixtureProfile(
       else profile.depthDays[3] += 1
     }
     return profile
-  })
+  }, Queries.GetTaskActivity)
 }
 
 async function installDprChangeProbe(page: Page): Promise<void> {
@@ -929,6 +930,7 @@ test.describe('Activity Tile production renderer', () => {
   }, testInfo) => {
     test.setTimeout(300_000)
     await mainWindow.waitForLoadState('domcontentloaded')
+    await waitForQueryHandlers(mainWindow)
     await installDprChangeProbe(mainWindow)
     await electronApp.evaluate(({ BrowserWindow }) => {
       const main = BrowserWindow.getAllWindows().find(
@@ -957,6 +959,21 @@ test.describe('Activity Tile production renderer', () => {
           .getByTestId('activity-calendar')
           .getByRole('gridcell', { includeHidden: true })
       ).toHaveCount(1)
+
+      // ResizeObserver schedules Canvas sizing on the next animation frame;
+      // visibility and the virtual cell can precede the final layout size.
+      await expect
+        .poll(
+          async () => {
+            const profile = await readRendererProfile(mainWindow)
+            return (
+              Math.max(profile.calendarScrollWidth, profile.canvasCssWidth) -
+              profile.calendarClientWidth
+            )
+          },
+          { timeout: 5_000 }
+        )
+        .toBeLessThanOrEqual(1)
 
       const profile = await readRendererProfile(mainWindow)
       const placement = await mainWindow
@@ -1195,6 +1212,25 @@ test.describe('Activity Tile production renderer', () => {
       width: (element as HTMLElement).style.width,
       height: (element as HTMLElement).style.height,
     }))
+    // The deployed DSM Dashboard measured a 597 × 186 CSS-pixel calendar.
+    await referenceCard.evaluate((element) => {
+      const card = element as HTMLElement
+      card.style.width = '629px'
+      card.style.height = '238px'
+    })
+    await expect
+      .poll(async () => {
+        const p = await readRendererProfile(mainWindow)
+        return [
+          p.calendarClientWidth,
+          p.monthLabels.length >= 11,
+          p.weekdayLabels.length,
+        ]
+      })
+      .toEqual([597, true, 3])
+    await referenceCard.screenshot({
+      path: testInfo.outputPath('activity-dsm-597-calendar.png'),
+    })
     await referenceCard.evaluate((element) => {
       const card = element as HTMLElement
       card.style.width = '690px'

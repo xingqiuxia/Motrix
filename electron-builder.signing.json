@@ -77,7 +77,7 @@
   "protocols": [
     {
       "name": "Motrix Protocol",
-      "schemes": ["motrix", "mo"]
+      "schemes": ["motrix"]
     },
     {
       "name": "Magnet Protocol",
@@ -85,11 +85,12 @@
     }
   ],
   "mac": {
+    "icon": "signing-build-resources/Motrix.icon",
     "category": "public.app-category.utilities",
     "type": "distribution",
     "artifactName": "${productName}-${version}-${arch}.${ext}",
-    "bundleShortVersion": "2.0.0",
-    "bundleVersion": "2.0.1",
+    "bundleShortVersion": "2.7.3",
+    "bundleVersion": "2.7.3",
     "minimumSystemVersion": "13.0",
     "hardenedRuntime": true,
     "gatekeeperAssess": false,
@@ -105,8 +106,24 @@
       }
     ],
     "extendInfo": {
+      "NSAppleEventsUsageDescription": "Motrix requests permission to shut down your Mac when all downloads finish, only when you enable this action.",
       "NSLocalNetworkUsageDescription": "Motrix uses the local network for UPnP port mapping and discovering download peers."
     },
+    "sign": "./scripts/sign-macos.mjs",
+    "extraFiles": [
+      {
+        "from": "packages/safari-bootstrap/dist/darwin-${arch}/MotrixSafariBootstrap",
+        "to": "Library/LaunchServices/MotrixSafariBootstrap"
+      },
+      {
+        "from": "packages/safari-bootstrap/dist/darwin-${arch}/MotrixSafariRegistrar",
+        "to": "MacOS/MotrixSafariRegistrar"
+      },
+      {
+        "from": "signing-build-resources/app.motrix.safari.bootstrap.plist",
+        "to": "Library/LaunchAgents/app.motrix.safari.bootstrap.plist"
+      }
+    ],
     "target": ["dmg", "zip"],
     "extraResources": [
       { "from": "./extra/aria2.conf", "to": "./extra/aria2.conf" },
@@ -141,10 +158,7 @@
     ]
   },
   "win": {
-    "target": [
-      { "target": "nsis", "arch": ["x64"] },
-      { "target": "zip", "arch": ["x64"] }
-    ],
+    "target": ["nsis", "zip"],
     "extraResources": [
       { "from": "./extra/aria2.conf", "to": "./extra/aria2.conf" },
       { "from": "./dist/builtin-plugins", "to": "./builtin-plugins" },
@@ -165,6 +179,7 @@
     ]
   },
   "nsis": {
+    "buildUniversalInstaller": false,
     "include": "trusted/installer.nsh",
     "script": null,
     "customNsisBinary": null,
@@ -176,7 +191,7 @@
     "perMachine": false
   },
   "electronDist": "trusted/electron.zip",
-  "electronVersion": "44.4.3",
+  "electronVersion": "45.8.2",
   "npmRebuild": true,
   "beforeBuild": "./scripts/before-build-use-staged-dependencies.mjs",
   "detectUpdateChannel": true,

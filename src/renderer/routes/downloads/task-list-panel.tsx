@@ -1,10 +1,15 @@
+import { toast } from '@renderer/components/ui/toast'
 import { registerDownloadsMenuContext } from '@renderer/features/application-menu/task-context'
+import { openTaskSelection } from '@renderer/lib/open-task-selection'
+import { mediaSelectionPhase } from '@shared/types/media-selection-task'
+import { TaskStatus } from '@shared/types/task'
 import './downloads-list.css'
 import { useSelectableList } from '@renderer/components/desktop-kit/hooks/use-selectable-list'
 import { MarqueeOverlay } from '@renderer/components/desktop-kit/marquee-selection/marquee-overlay'
 import type { SelectionStore } from '@renderer/components/desktop-kit/selection/types'
 import { VirtualList } from '@renderer/components/desktop-kit/virtual-list/virtual-list'
 import { useIpcEvent } from '@renderer/hooks/use-ipc-event'
+import { taskOutputPath } from '@renderer/lib/task-output-missing'
 import { transport } from '@renderer/lib/transport'
 import { Events } from '@shared/protocol/events'
 import type { DownloadTask } from '@shared/types/task'
@@ -25,11 +30,15 @@ const TASK_LIST_CONTROL_SELECTOR =
 
 export interface TaskListPanelProps {
   tasks: readonly DownloadTask[]
+  missingOutputs?: ReadonlyMap<string, string>
   hasAnyTasks: boolean
   selection: SelectionStore<DownloadTask>
   filter: DownloadsTab
   search: string
   onClearSearch: () => void
+  /** Scroll space appended below the last row so the overlaying inspector
+   *  drawer never traps rows out of reach. */
+  bottomInset?: number
 }
 
 export function TaskListPanel({
@@ -39,6 +48,8 @@ export function TaskListPanel({
   filter,
   search,
   onClearSearch,
+  bottomInset = 0,
+  missingOutputs,
 }: TaskListPanelProps) {
   const { t, i18n } = useTranslation()
   const sort = useDownloadsSort((state) => state.sort)
@@ -82,17 +93,23 @@ export function TaskListPanel({
   const macOS =
     transport.platform === 'darwin' ||
     (transport.platform === 'web' && /Mac|iPhone|iPad/.test(navigator.platform))
-  const { listRef, listProps, marqueeProps, getRowProps, onKeyDown } =
-    useSelectableList({
-      items: displayed,
-      getId,
-      getText,
-      rowHeight: TASK_ROW_HEIGHT,
-      headerHeight: TASK_HEADER_HEIGHT,
-      store: selection,
-      nativeSelection: true,
-      macOS,
-    })
+  const {
+    listRef,
+    listProps,
+    marqueeProps,
+    getRowProps,
+    headerCheckbox,
+    onKeyDown,
+  } = useSelectableList({
+    items: displayed,
+    getId,
+    getText,
+    rowHeight: TASK_ROW_HEIGHT,
+    headerHeight: TASK_HEADER_HEIGHT,
+    store: selection,
+    nativeSelection: true,
+    macOS,
+  })
   const focusedId = selection((state) =>
     state.focusedIndex === null
       ? undefined
@@ -166,7 +183,7 @@ export function TaskListPanel({
         aria-label={t('panel.downloads.title')}
         aria-multiselectable="true"
         aria-rowcount={displayed.length + 1}
-        aria-colcount={columns.length}
+        aria-colcount={columns.length + 1}
         aria-activedescendant={
           focusedId ? `${prefix}-${encodeURIComponent(focusedId)}` : undefined
         }
@@ -211,12 +228,16 @@ export function TaskListPanel({
           pointerFocus.current = true
           setKeyboardFocus(false)
           if (event.button !== 0 || (macOS && event.ctrlKey)) return
-          if ((event.target as Element).closest(TASK_LIST_CONTROL_SELECTOR))
-            return
           suppressClick.current = false
           downId.current =
             (event.target as Element).closest<HTMLElement>('[data-task-id]')
               ?.dataset.taskId ?? null
+          // Keep checkbox taps attached to the task under the pointer while
+          // live sort values change, just like clicks on the rest of the row.
+          if ((event.target as Element).closest(TASK_LIST_CONTROL_SELECTOR)) {
+            if (downId.current) setFrozenIds(displayed.map(getId))
+            return
+          }
           setFrozenIds(displayed.map(getId))
           event.currentTarget.focus({ preventScroll: true })
         }}
@@ -234,6 +255,7 @@ export function TaskListPanel({
         onClickCapture={(event) => {
           lastClickedId.current = null
           const target = event.target as Element
+          if (target.closest(TASK_LIST_CONTROL_SELECTOR)) return
           const id =
             target.closest<HTMLElement>('[data-task-id]')?.dataset.taskId
           if (
@@ -284,6 +306,17 @@ export function TaskListPanel({
           )
             return
           selection.getState().select(id)
+          const task = tasks.find((t) => t.id === id)
+          if (
+            task &&
+            mediaSelectionPhase(task) &&
+            task.status === TaskStatus.MetadataReady
+          ) {
+            void openTaskSelection(task).catch(() =>
+              toast.add({ type: 'error', title: t('mediaPicker.failed') })
+            )
+            return
+          }
           useDownloadsView.getState().setInspectorVisible(true)
         }}
         className="downloads-task-grid relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-md border border-border outline-none"
@@ -292,6 +325,7 @@ export function TaskListPanel({
           ref={listRef}
           {...listProps}
           scrollbar="custom"
+          bottomInset={bottomInset}
           keepMountedIndex={
             focusedId
               ? displayed.findIndex((task) => task.id === focusedId)
@@ -303,17 +337,25 @@ export function TaskListPanel({
               columns={columns}
               sort={sort}
               onSort={toggleSort}
+              headerCheckbox={headerCheckbox}
             />
           )}
-          renderRow={({ item, index }) => (
-            <TaskRow
-              id={`${prefix}-${encodeURIComponent(item.id)}`}
-              task={item}
-              columns={columns}
-              index={index}
-              rowProps={getRowProps(index)}
-            />
-          )}
+          renderRow={({ item, index }) => {
+            const outputPath = taskOutputPath(item)
+            return (
+              <TaskRow
+                id={`${prefix}-${encodeURIComponent(item.id)}`}
+                task={item}
+                outputMissing={
+                  outputPath !== null &&
+                  missingOutputs?.get(item.id) === outputPath
+                }
+                columns={columns}
+                index={index}
+                rowProps={getRowProps(index)}
+              />
+            )
+          }}
           renderEmpty={() => null}
         />
         <MarqueeOverlay

@@ -1,6 +1,7 @@
 'use client'
 
 import { Autocomplete as AutocompletePrimitive } from '@base-ui/react'
+import { CloseIcon } from '@renderer/components/icons'
 import {
   InputGroup,
   InputGroupAddon,
@@ -8,7 +9,7 @@ import {
   InputGroupInput,
 } from '@renderer/components/ui/input-group'
 import { cn } from '@renderer/lib/utils'
-import { XIcon } from 'lucide-react'
+import { usePopupPositioning } from './popup-positioning'
 
 const Autocomplete = AutocompletePrimitive.Root
 
@@ -28,7 +29,7 @@ function AutocompleteClear({
       {...props}
       tabIndex={0}
     >
-      <XIcon aria-hidden="true" className="pointer-events-none" />
+      <CloseIcon aria-hidden="true" className="pointer-events-none" />
     </AutocompletePrimitive.Clear>
   )
 }
@@ -72,9 +73,11 @@ function AutocompleteContent({
     AutocompletePrimitive.Positioner.Props,
     'side' | 'align' | 'sideOffset' | 'alignOffset'
   >) {
+  const positioning = usePopupPositioning()
   return (
     <AutocompletePrimitive.Portal>
       <AutocompletePrimitive.Positioner
+        {...positioning}
         side={side}
         sideOffset={sideOffset}
         align={align}

@@ -1,26 +1,31 @@
 import { CopyButton } from '@renderer/components/desktop-kit/copy-button'
+import {
+  ChevronDownIcon,
+  OpenFileIcon,
+  PauseIcon,
+  RemoveIcon,
+  RestartIcon,
+  ResumeIcon,
+  RetryIcon,
+  RevealFolderIcon,
+  SeedStartIcon,
+  StopIcon,
+} from '@renderer/components/icons'
 import { MagnetFileSelectionButton } from '@renderer/components/task/magnet-file-selection-button'
 import { Button } from '@renderer/components/ui/button'
 import { toast } from '@renderer/components/ui/toast'
 import { useModifierKeys } from '@renderer/hooks/use-modifier-keys'
+import { openTaskFile, revealTaskFolder } from '@renderer/lib/open-task-file'
 import { rtlMirror } from '@renderer/lib/task-status-ui'
-import { transport } from '@renderer/lib/transport'
 import { cn } from '@renderer/lib/utils'
-import { Commands } from '@shared/protocol/commands'
+import {
+  hasHostFileActions,
+  hostOpenFileLabelKey,
+  hostRevealFolderLabelKey,
+} from '@renderer/platform/nas'
 import type { DownloadTask } from '@shared/types/task'
 import { TaskStatus } from '@shared/types/task'
 import { canOpenTaskFile } from '@shared/types/task-actions'
-import {
-  ChevronDown,
-  File,
-  FolderOpen,
-  Pause,
-  Play,
-  Repeat2,
-  Sprout,
-  Square,
-  Trash2,
-} from 'lucide-react'
 import type React from 'react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -89,7 +94,7 @@ function CountedButton({
       {icon}
       {label}
       {total > 1 && count > 0 && (
-        <span className="tabular-nums ml-0.5">({count})</span>
+        <span className="tabular-nums ms-0.5">({count})</span>
       )}
     </Button>
   )
@@ -102,13 +107,7 @@ function OpenTaskFileButton({ task }: { task: DownloadTask }) {
     if (opening) return
     setOpening(true)
     try {
-      await transport.invoke(Commands.OpenTaskFile, { taskId: task.id })
-    } catch (error) {
-      toast.add({
-        title: t('panel.downloads.action.openFileFailed'),
-        description: error instanceof Error ? error.message : String(error),
-        type: 'error',
-      })
+      await openTaskFile(task, t)
     } finally {
       setOpening(false)
     }
@@ -120,8 +119,8 @@ function OpenTaskFileButton({ task }: { task: DownloadTask }) {
       disabled={opening}
       onClick={() => void open()}
     >
-      <File />
-      {t('panel.downloads.action.openFile')}
+      <OpenFileIcon />
+      {t(hostOpenFileLabelKey())}
     </Button>
   )
 }
@@ -140,19 +139,17 @@ function FinalizingActionBar({
   return (
     <div className="flex shrink-0 items-center gap-2 border-b border-border/50 px-4 py-2">
       <Button size="xs" variant="outline" disabled title={reason}>
-        <Pause />
+        <PauseIcon />
         {t('panel.downloads.action.pause')}
       </Button>
-      {__MOTRIX_TARGET__ === 'electron' && canRevealTaskFolder(task) && (
+      {hasHostFileActions() && canRevealTaskFolder(task) && (
         <Button
           size="xs"
           variant="outline"
-          onClick={() =>
-            transport.invoke(Commands.RevealInFolder, { taskId: task.id })
-          }
+          onClick={() => revealTaskFolder(task, t)}
         >
-          <FolderOpen />
-          {t('panel.downloads.action.openFolder')}
+          <RevealFolderIcon />
+          {t(hostRevealFolderLabelKey())}
         </Button>
       )}
       <CopyButton
@@ -177,7 +174,7 @@ function FinalizingActionBar({
         disabled
         title={reason}
       >
-        <Trash2 />
+        <RemoveIcon />
         {t('panel.downloads.action.remove')}
       </Button>
       <Button
@@ -186,7 +183,7 @@ function FinalizingActionBar({
         aria-label={t('common.close')}
         onClick={onClose}
       >
-        <ChevronDown />
+        <ChevronDownIcon />
       </Button>
     </div>
   )
@@ -214,17 +211,30 @@ export function TaskInspectorActionBar({
 
   return (
     <div className="flex shrink-0 items-center gap-2 border-b border-border/50 px-4 py-2">
-      {actions.pauseCount > 0 && (
+      {(actions.pauseCount > 0 || actions.pausing) && (
         <CountedButton
-          label={t('panel.downloads.action.pause')}
+          label={t(
+            actions.pausing
+              ? 'panel.downloads.action.pausing'
+              : 'panel.downloads.action.pause'
+          )}
           total={actions.total}
-          count={actions.pauseCount}
-          tooltipSingle={t('panel.downloads.action.pause')}
-          tooltipBatch={t('panel.downloads.action.pauseTooltipBatch', {
-            n: actions.pauseCount,
-            total: actions.total,
-          })}
-          icon={<Pause />}
+          count={actions.pausing ? actions.pausingCount : actions.pauseCount}
+          tooltipSingle={t(
+            actions.pausing
+              ? 'panel.downloads.action.pausing'
+              : 'panel.downloads.action.pause'
+          )}
+          tooltipBatch={
+            actions.pausing
+              ? t('panel.downloads.action.pausing')
+              : t('panel.downloads.action.pauseTooltipBatch', {
+                  n: actions.pauseCount,
+                  total: actions.total,
+                })
+          }
+          icon={<PauseIcon />}
+          disabled={actions.pausing}
           onClick={() => void actions.onPause()}
         />
       )}
@@ -238,26 +248,44 @@ export function TaskInspectorActionBar({
             n: actions.resumeCount,
             total: actions.total,
           })}
-          icon={<Play className={rtlMirror} />}
+          icon={<ResumeIcon className={rtlMirror} />}
           onClick={() => void actions.onResume()}
         />
       )}
       {actions.retryCount > 0 && (
         <CountedButton
-          label={t('panel.downloads.action.retry')}
+          label={t('common.retry')}
           total={actions.total}
           count={actions.retryCount}
           tooltipSingle={
             alt && actions.total === 1
               ? t('panel.downloads.action.retryWithDialog')
-              : t('panel.downloads.action.retry')
+              : t('common.retry')
           }
           tooltipBatch={t('panel.downloads.action.retryTooltipBatch', {
             n: actions.retryCount,
             total: actions.total,
           })}
-          icon={<Repeat2 />}
+          icon={<RetryIcon />}
           onClick={(e) => void actions.onRetry({ alt: e.altKey })}
+        />
+      )}
+      {actions.redownloadCount > 0 && (
+        <CountedButton
+          label={t('panel.downloads.action.redownload')}
+          total={actions.total}
+          count={actions.redownloadCount}
+          tooltipSingle={
+            alt && actions.total === 1
+              ? t('panel.downloads.action.redownloadWithDialog')
+              : t('panel.downloads.action.redownload')
+          }
+          tooltipBatch={t('panel.downloads.action.redownloadTooltipBatch', {
+            n: actions.redownloadCount,
+            total: actions.total,
+          })}
+          icon={<RestartIcon />}
+          onClick={(e) => void actions.onRedownload({ alt: e.altKey })}
         />
       )}
       {actions.reseedCount > 0 && (
@@ -274,7 +302,7 @@ export function TaskInspectorActionBar({
             n: actions.reseedCount,
             total: actions.total,
           })}
-          icon={<Sprout />}
+          icon={<SeedStartIcon />}
           onClick={(e) => void actions.onReseed({ alt: e.altKey })}
         />
       )}
@@ -288,7 +316,7 @@ export function TaskInspectorActionBar({
             n: actions.stopSeedingCount,
             total: actions.total,
           })}
-          icon={<Square />}
+          icon={<StopIcon />}
           onClick={() => void actions.onStopSeeding()}
         />
       )}
@@ -297,25 +325,19 @@ export function TaskInspectorActionBar({
         <MagnetFileSelectionButton task={single} />
       )}
 
-      {single &&
-        __MOTRIX_TARGET__ === 'electron' &&
-        canOpenTaskFile(single) && <OpenTaskFileButton task={single} />}
-      {single &&
-        __MOTRIX_TARGET__ === 'electron' &&
-        canRevealTaskFolder(single) && (
-          <Button
-            size="xs"
-            variant="outline"
-            onClick={() =>
-              transport.invoke(Commands.RevealInFolder, {
-                taskId: single.id,
-              })
-            }
-          >
-            <FolderOpen />
-            {t('panel.downloads.action.openFolder')}
-          </Button>
-        )}
+      {single && hasHostFileActions() && canOpenTaskFile(single) && (
+        <OpenTaskFileButton task={single} />
+      )}
+      {single && hasHostFileActions() && canRevealTaskFolder(single) && (
+        <Button
+          size="xs"
+          variant="outline"
+          onClick={() => revealTaskFolder(single, t)}
+        >
+          <RevealFolderIcon />
+          {t(hostRevealFolderLabelKey())}
+        </Button>
+      )}
       {single && (
         <CopyButton
           size="xs"
@@ -346,7 +368,7 @@ export function TaskInspectorActionBar({
           n: actions.removeCount,
           total: actions.total,
         })}
-        icon={<Trash2 />}
+        icon={<RemoveIcon />}
         destructive
         onClick={(e) => actions.onRemove({ shift: e.shiftKey })}
       />
@@ -359,7 +381,7 @@ export function TaskInspectorActionBar({
         aria-label={t('common.close')}
         onClick={onClose}
       >
-        <ChevronDown />
+        <ChevronDownIcon />
       </Button>
     </div>
   )

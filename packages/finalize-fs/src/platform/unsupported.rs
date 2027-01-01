@@ -25,7 +25,7 @@ pub(crate) fn rename_opened_no_replace(
     _artifact: &ArtifactHandle,
     _target: &RootHandle,
     target_relative: &str,
-) -> io::Result<()> {
+) -> io::Result<crate::rename::RenameOutcome> {
     validate_relative(target_relative)?;
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
@@ -38,7 +38,7 @@ pub(crate) fn rename_no_replace(
     source_relative: &str,
     _target: &RootHandle,
     target_relative: &str,
-) -> io::Result<()> {
+) -> io::Result<crate::rename::RenameOutcome> {
     validate_relative(source_relative)?;
     validate_relative(target_relative)?;
     Err(io::Error::new(
@@ -83,4 +83,20 @@ pub(crate) fn open_artifact_for_rename(
     relative: &str,
 ) -> io::Result<ArtifactHandle> {
     open_artifact(root, relative)
+}
+
+pub(crate) fn root_identity(_: &RootHandle) -> io::Result<String> {
+    Err(io::Error::from(io::ErrorKind::Unsupported))
+}
+pub(crate) fn create_private_root(_: &RootHandle, _: &str) -> io::Result<RootHandle> {
+    Err(io::Error::from(io::ErrorKind::Unsupported))
+}
+pub(crate) fn remove_private_root(_: &RootHandle, _: &str, _: &RootHandle) -> io::Result<()> {
+    Err(io::Error::from(io::ErrorKind::Unsupported))
+}
+pub(crate) fn open_selected_file(_: &RootHandle, _: &str) -> io::Result<ArtifactHandle> {
+    Err(io::Error::from(io::ErrorKind::Unsupported))
+}
+pub(crate) fn copy_selected_file(_: &ArtifactHandle, _: &RootHandle, _: &str) -> io::Result<()> {
+    Err(io::Error::from(io::ErrorKind::Unsupported))
 }

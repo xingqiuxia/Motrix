@@ -1,3 +1,4 @@
+import { WarningIcon } from '@renderer/components/icons'
 import { Button } from '@renderer/components/ui/button'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import {
@@ -8,10 +9,10 @@ import {
   DialogTitle,
 } from '@renderer/components/ui/dialog'
 import { useByteFormat } from '@renderer/hooks/use-byte-format'
-
+import { useExitSnapshot } from '@renderer/hooks/use-exit-snapshot'
+import { truncatePath } from '@shared/lib/path-display'
 import type { DownloadTask } from '@shared/types/task'
 import { TaskStatus } from '@shared/types/task'
-import { AlertTriangle } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -31,24 +32,13 @@ const HAS_OUTPUT_STATES: ReadonlySet<TaskStatus> = new Set([
   TaskStatus.Downloading,
 ])
 
-// Middle ellipsis: keep the head and the tail (so the file extension stays
-// visible) and collapse the middle. A plain end-cut silently dropped the
-// extension, e.g. "...x265-NeoNoir.mkv" became "...x265-NeoNoir.mk".
-function middleEllipsis(s: string, max: number): string {
-  if (s.length <= max) return s
-  const ellipsis = '…'
-  const head = Math.ceil((max - ellipsis.length) / 2)
-  const tail = Math.floor((max - ellipsis.length) / 2)
-  return s.slice(0, head) + ellipsis + s.slice(s.length - tail)
-}
-
 function buildTitle(
   selected: readonly DownloadTask[],
   t: ReturnType<typeof useTranslation>['t']
 ): string {
   if (selected.length === 1) {
     return t('panel.downloads.action.removeSingleTitle', {
-      name: middleEllipsis(selected[0].name, 60),
+      name: truncatePath(selected[0].name, 60),
     })
   }
   const statuses = new Set(selected.map((task) => task.status))
@@ -89,6 +79,7 @@ export function RemoveTasksDialog({
   onConfirm,
 }: RemoveTasksDialogProps) {
   const { formatBytes } = useByteFormat()
+  const presentation = useExitSnapshot(open, selected)
 
   const { t } = useTranslation()
   const checkboxId = useId()
@@ -104,8 +95,8 @@ export function RemoveTasksDialog({
     }
   }, [open, preCheckDeleteFiles])
 
-  const showEstimate = deleteFiles && hasOutput(selected)
-  const title = buildTitle(selected, t)
+  const showEstimate = deleteFiles && hasOutput(presentation)
+  const title = buildTitle(presentation, t)
 
   return (
     <Dialog
@@ -131,10 +122,10 @@ export function RemoveTasksDialog({
         </div>
         {showEstimate && (
           <div className="flex items-center gap-2 rounded-md bg-yellow-100 px-3 py-2 text-xs text-yellow-900 dark:bg-yellow-900/30 dark:text-yellow-200">
-            <AlertTriangle className="size-3.5" />
+            <WarningIcon className="size-3.5" />
             <span>
               {t('panel.downloads.action.removeFilesEstimate', {
-                bytes: formatBytes(estimateDiskUsage(selected)),
+                bytes: formatBytes(estimateDiskUsage(presentation)),
               })}
             </span>
           </div>
@@ -147,7 +138,7 @@ export function RemoveTasksDialog({
             variant="ghost"
             onClick={() => onOpenChange(false)}
           >
-            {t('panel.downloads.action.cancel')}
+            {t('common.cancel')}
           </Button>
           <Button
             size="sm"

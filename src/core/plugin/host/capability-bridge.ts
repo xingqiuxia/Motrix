@@ -1,3 +1,4 @@
+import type { OperationExecution } from '../operations/operation-files'
 // src/core/plugin/host/capability-bridge.ts
 // dispatch table for all Phase 1A capabilities; per-plugin scoping closures;
 // ffmpeg op handle map; hook ctx slot for Plan C.
@@ -14,6 +15,8 @@
 //     worker can poll progress, await result, or abort.
 
 import { randomUUID } from 'node:crypto'
+import { lstat, mkdir, stat } from 'node:fs/promises'
+import path from 'node:path'
 import { Worker } from 'node:worker_threads'
 import type { SupportedLocale } from '@shared/constants/locales'
 import {
@@ -28,11 +31,23 @@ import {
 } from '@shared/schemas/plugin-hooks'
 import type { PluginManifest } from '@shared/types/plugin'
 import { z } from 'zod'
-import type { FfmpegOpHandle, FfmpegProgress } from '../capabilities/ffmpeg'
+import {
+  ALLOWED_AUDIO_CODECS,
+  ALLOWED_VIDEO_CODECS,
+  type FfmpegOpHandle,
+  type FfmpegProgress,
+} from '../capabilities/ffmpeg'
+import {
+  resolveDeepInsideSandbox,
+  resolveInsideSandbox,
+} from '../capabilities/fs-sandbox'
 import type { HttpCapabilityHost } from '../capabilities/http'
 import type { CapabilityHost } from '../capabilities/interface'
 import { validateFinalizePatch, validateHttpPatch } from '../hooks/ctx-update'
-import { classifyFfmpegOutput } from '../hooks/ffmpeg-path-classify'
+import {
+  classifyFfmpegOutput,
+  isForbiddenFfmpegPathSyntax,
+} from '../hooks/ffmpeg-path-classify'
 import type { Phase } from '../hooks/phase-matrix'
 import { phaseMatrix } from '../hooks/phase-matrix'
 import type { RoleBand } from '../hooks/role-band'
@@ -60,6 +75,8 @@ export interface CapabilityBridgeOptions {
   appVersion: string
   runtime: 'electron' | 'server'
   hostLanguage: SupportedLocale
+  /** 插件隔离存储根目录（缺省时回退从 capabilityHost 获取）。 */
+  pluginStorageRoot?: string
   /** Generation of the executable and effective policy bound to this worker. */
   permissionGeneration?: number
   /**
@@ -285,18 +302,21 @@ const fsStorageMkdirSchema = z.tuple([
   z.object({ recursive: z.boolean().optional() }).optional(),
 ])
 
-const ffmpegRunSchema = z.object({
-  argv: z.array(z.string()),
-  outputPath: z.string(),
-  timeoutMs: z.number().optional(),
-  expectedDurationMs: z.number().optional(),
-})
-
 const ffmpegTranscodeSchema = z.object({
   input: z.string(),
   output: z.string(),
-  videoCodec: z.string().optional(),
-  audioCodec: z.string().optional(),
+  videoCodec: z
+    .string()
+    .refine((v) => ALLOWED_VIDEO_CODECS.has(v), {
+      message: 'unsupported video codec',
+    })
+    .optional(),
+  audioCodec: z
+    .string()
+    .refine((v) => ALLOWED_AUDIO_CODECS.has(v), {
+      message: 'unsupported audio codec',
+    })
+    .optional(),
   timeoutMs: z.number().optional(),
   expectedDurationMs: z.number().optional(),
 })
@@ -313,15 +333,16 @@ const ffmpegMergeStreamsSchema = z.object({
   videoInput: z.string(),
   audioInput: z.string(),
   output: z.string(),
+  expectedDurationMs: z.number().nonnegative().optional(),
   timeoutMs: z.number().optional(),
 })
 
 const ffmpegThumbnailSchema = z.object({
   input: z.string(),
   output: z.string(),
-  timestampSec: z.number().optional(),
-  width: z.number().optional(),
-  height: z.number().optional(),
+  timestampSec: z.number().finite().nonnegative().optional(),
+  width: z.number().int().min(1).max(8192).optional(),
+  height: z.number().int().min(1).max(8192).optional(),
   timeoutMs: z.number().optional(),
 })
 
@@ -369,6 +390,7 @@ export class CapabilityBridge {
   private readonly worker: Worker
   private readonly log: ReturnType<CapabilityHost['createLog']>
   private disposed = false
+  private forceDisposing = false
 
   // Per-plugin lazy instances (constructed once on first use).
   private pluginHttpHost: HttpCapabilityHost | null = null
@@ -401,6 +423,7 @@ export class CapabilityBridge {
 
   // ffmpeg running op registry
   private readonly ffmpegOps = new Map<string, FfmpegOpEntry>()
+  private operation?: { context: OperationExecution; invocationId: number }
   private readonly httpCalls = new Map<number, HttpCallEntry>()
   private inFlightCapabilityCalls = 0
 
@@ -473,6 +496,12 @@ export class CapabilityBridge {
       pluginId: this.opts.pluginId,
       manifest: this.opts.manifest,
       bundleSource: prepareBundle(this.opts.bundleSource),
+      ffmpeg: {
+        available:
+          this.permitted('ffmpeg') &&
+          (this.opts.capabilityHost.ffmpeg?.available ?? false),
+        version: this.opts.capabilityHost.ffmpeg?.version,
+      },
       app: this.opts.capabilityHost.appSnapshot(),
       i18n: this.opts.capabilityHost.i18nSnapshot(this.opts.pluginId),
       limits: { heapMB: this.opts.heapMB, stackKB: 256 },
@@ -481,6 +510,7 @@ export class CapabilityBridge {
   }
 
   private async onMessage(msg: WorkerToHost): Promise<void> {
+    if (this.disposed) return
     if (msg.type === 'ready') {
       this.events.onReady?.()
       return
@@ -669,6 +699,15 @@ export class CapabilityBridge {
       return
     }
 
+    if (this.operation && msg.capability === 'commands') {
+      this.sendError(
+        msg,
+        'plugin.command.access_denied',
+        'Nested commands are unavailable during an operation'
+      )
+      return
+    }
+
     // Spec §I30 — runtime permission gate. Rejects capability calls whose
     // permission isn't in `effectivePermissions`. Auto-injected capabilities
     // (log/app/i18n/crypto/lifecycle/commands/config/ctx) bypass.
@@ -702,6 +741,39 @@ export class CapabilityBridge {
     try {
       let result: unknown
       switch (msg.capability) {
+        case 'operation': {
+          const operation = this.operation
+          const scope = commandScopeFromMessage(msg)
+          if (
+            !operation ||
+            scope?.commandInvocationId !== operation.invocationId
+          )
+            throw new PluginCodedError(
+              'plugin.command.access_denied',
+              'Operation context is unavailable'
+            )
+          const permissions =
+            this.currentEffectivePermissions ??
+            this.opts.effectivePermissions ??
+            new Set(this.opts.manifest.permissions)
+          const required =
+            msg.method === 'probe'
+              ? ['ffmpeg', 'files.selected.read']
+              : msg.method === 'mergeStreams'
+                ? ['ffmpeg', 'files.selected.read', 'files.selected.write']
+                : msg.method === 'readText'
+                  ? ['files.selected.read']
+                  : msg.method === 'writeText'
+                    ? ['files.selected.write']
+                    : []
+          if (required.some((permission) => !permissions.has(permission)))
+            throw new PluginCodedError(
+              'plugin.capability.unavailable',
+              'Operation permission is unavailable'
+            )
+          result = await operation.context.dispatch(msg.method, msg.args)
+          break
+        }
         case 'log':
           result = await this.dispatchLog(msg)
           break
@@ -1302,6 +1374,8 @@ export class CapabilityBridge {
   private registerFfmpegHandle(
     handle: FfmpegOpHandle<{ outputPath: string }>
   ): string {
+    // The command may fail before guest code awaits the operation result.
+    void handle.result.catch(() => undefined)
     const opId = handle.id
     const entry: FfmpegOpEntry = {
       handle,
@@ -1344,45 +1418,267 @@ export class CapabilityBridge {
    * gate so legacy tests keep passing; once PR-2 lands, every Plan-C call site
    * has a real root and the gate becomes effective everywhere.
    */
-  private async gateFfmpegOutput(userOutput: string): Promise<string> {
-    if (this.currentPhase === 'idle') return userOutput
-    if (!this.hookSaveDir || !this.hookPluginStorageRoot) {
-      // Plan-B context or pre-PR-2 placeholder — gate inactive.
-      return userOutput
+  /** 解析当前插件唯一允许的私有存储根目录；缺失时返回 null（调用方必须 fail-closed）。 */
+  private resolvePluginStorageRoot(): string | null {
+    const candidate =
+      this.hookPluginStorageRoot ||
+      this.opts.pluginStorageRoot ||
+      this.opts.capabilityHost.pluginStorageRootFor?.(this.opts.pluginId) ||
+      this.getFsStorage()?.pluginStorageRoot ||
+      ''
+    return candidate.trim() ? candidate : null
+  }
+
+  /** 在无磁盘副作用的前提下先判定输出路径与阶段是否合法，返回解析策略。 */
+  private classifyFfmpegOutputPolicy(userOutput: string): {
+    kind: 'saveDir' | 'pluginStorage'
+    storageRoot: string
+    resolvedRelativeBase: string
+  } {
+    if (isForbiddenFfmpegPathSyntax(userOutput)) {
+      throw new PluginCodedError(
+        'plugin.ffmpeg.destination_phase_disallowed',
+        'ffmpeg output uses forbidden path syntax'
+      )
     }
-    const kind = classifyFfmpegOutput(
-      userOutput,
-      this.hookSaveDir,
-      this.hookPluginStorageRoot
+    const storageRoot = this.resolvePluginStorageRoot()
+    if (!storageRoot) {
+      throw new PluginCodedError(
+        'plugin.ffmpeg.destination_phase_disallowed',
+        'ffmpeg requires a configured plugin storage root'
+      )
+    }
+    // 处于任务 Hook 阶段且持有 saveDir 时按 saveDir vs pluginStorage 分类
+    if (this.currentPhase !== 'idle' && this.hookSaveDir) {
+      const kind = classifyFfmpegOutput(
+        userOutput,
+        this.hookSaveDir,
+        storageRoot
+      )
+      if (kind === 'other') {
+        throw new PluginCodedError(
+          'plugin.ffmpeg.destination_phase_disallowed',
+          `ffmpeg output ${userOutput} resolves outside saveDir and plugin storage`
+        )
+      }
+      if (kind === 'saveDir') {
+        if (this.currentPhase !== 'beforeFinalize') {
+          throw new PluginCodedError(
+            'plugin.ffmpeg.destination_phase_disallowed',
+            `ffmpeg cannot write to saveDir in ${this.currentPhase}; move this call into beforeFinalize or write to plugin storage`
+          )
+        }
+        if (!this.hookStaging) {
+          throw new PluginCodedError(
+            'plugin.ffmpeg.destination_phase_disallowed',
+            'ffmpeg saveDir write in beforeFinalize requires a FfmpegStaging in HookContextArgs'
+          )
+        }
+        return {
+          kind: 'saveDir',
+          storageRoot,
+          resolvedRelativeBase: this.hookSaveDir,
+        }
+      }
+      return {
+        kind: 'pluginStorage',
+        storageRoot,
+        resolvedRelativeBase: this.hookSaveDir,
+      }
+    }
+    // 非 Hook 阶段（idle）或缺少 saveDir：严禁 fail-open，仅允许写入本插件隔离存储目录
+    const normalizedStorage = storageRoot.replace(/[/\\]+$/, '')
+    const resolved = path.resolve(normalizedStorage, userOutput)
+    if (
+      resolved !== normalizedStorage &&
+      !resolved.startsWith(normalizedStorage + path.sep)
+    ) {
+      throw new PluginCodedError(
+        'plugin.ffmpeg.destination_phase_disallowed',
+        `ffmpeg output ${userOutput} resolves outside plugin storage`
+      )
+    }
+    return {
+      kind: 'pluginStorage',
+      storageRoot,
+      resolvedRelativeBase: normalizedStorage,
+    }
+  }
+
+  /** 对已通过策略判定的输出路径执行 canonical/symlink 校验与 staging 重定向，始终返回安全的绝对 canonical 路径。 */
+  private async materializeFfmpegOutput(
+    userOutput: string,
+    policy: {
+      kind: 'saveDir' | 'pluginStorage'
+      storageRoot: string
+      resolvedRelativeBase: string
+    }
+  ): Promise<string> {
+    if (policy.kind === 'saveDir') {
+      if (!this.hookStaging) {
+        throw new PluginCodedError(
+          'plugin.ffmpeg.destination_phase_disallowed',
+          'ffmpeg saveDir write in beforeFinalize requires a FfmpegStaging in HookContextArgs'
+        )
+      }
+      try {
+        return await this.hookStaging.resolveSafeStagedOutput(userOutput)
+      } catch (error) {
+        if (error instanceof PluginCodedError) throw error
+        const msg =
+          error instanceof Error ? error.message : 'ffmpeg staging rejected'
+        if (msg === 'plugin.ffmpeg.staging_quota_exceeded') {
+          throw new PluginCodedError(
+            'plugin.ffmpeg.staging_quota_exceeded',
+            msg
+          )
+        }
+        throw new PluginCodedError(
+          'plugin.ffmpeg.destination_phase_disallowed',
+          msg
+        )
+      }
+    }
+
+    // pluginStorage 写入：先确保根目录存在，再经 resolveDeepInsideSandbox 解析真实路径并拦截 symlink 覆写
+    try {
+      await mkdir(policy.storageRoot, { recursive: true })
+      const candidate = path.isAbsolute(userOutput)
+        ? userOutput
+        : path.resolve(policy.resolvedRelativeBase, userOutput)
+      const canonical = await resolveDeepInsideSandbox(
+        policy.storageRoot,
+        candidate
+      )
+      const canonicalRoot = await resolveDeepInsideSandbox(
+        policy.storageRoot,
+        '.'
+      )
+      if (canonical === canonicalRoot) {
+        throw new PluginCodedError(
+          'plugin.ffmpeg.destination_phase_disallowed',
+          'ffmpeg output cannot overwrite plugin storage root directory'
+        )
+      }
+      const parentDir = path.dirname(canonical)
+      await mkdir(parentDir, { recursive: true })
+      await resolveDeepInsideSandbox(policy.storageRoot, parentDir)
+      try {
+        const info = await lstat(canonical)
+        if (info.isSymbolicLink() || info.isDirectory()) {
+          throw new PluginCodedError(
+            'plugin.ffmpeg.destination_phase_disallowed',
+            'ffmpeg output target cannot be a symlink or directory'
+          )
+        }
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+      }
+      return canonical
+    } catch (error) {
+      if (error instanceof PluginCodedError) throw error
+      throw new PluginCodedError(
+        'plugin.ffmpeg.destination_phase_disallowed',
+        error instanceof Error
+          ? error.message
+          : 'ffmpeg output resolves outside plugin storage'
+      )
+    }
+  }
+
+  /**
+   * 严格约束 FFmpeg 输入文件：
+   * - 拒绝非法路径语法、协议 URI、符号链接逃逸及非普通文件（如 FIFO/设备文件/目录）；
+   * - idle / beforeCreate 阶段仅允许读取本插件 pluginStorageRoot 内文件；
+   * - beforeFinalize / afterComplete / onError 阶段额外仅允许读取当前任务授权单文件
+   *   （currentFsTaskHost.filePath）与 beforeFinalize 的 staging 中间文件，严禁读取 saveDir 其他无关文件。
+   */
+  private async gateFfmpegInput(userInput: string): Promise<string> {
+    if (isForbiddenFfmpegPathSyntax(userInput)) {
+      throw new PluginCodedError(
+        'plugin.ffmpeg.input_disallowed',
+        'ffmpeg input uses forbidden path syntax'
+      )
+    }
+    const storageRoot = this.resolvePluginStorageRoot()
+    if (!storageRoot) {
+      throw new PluginCodedError(
+        'plugin.ffmpeg.input_disallowed',
+        'ffmpeg input requires a configured plugin storage root'
+      )
+    }
+    const cmpPath = (p: string) =>
+      process.platform === 'darwin' || process.platform === 'win32'
+        ? p.toLowerCase()
+        : p
+
+    const verifyRegularFile = async (
+      root: string,
+      candidate: string
+    ): Promise<string | null> => {
+      try {
+        const canonical = await resolveInsideSandbox(root, candidate)
+        const info = await stat(canonical)
+        return info.isFile() ? canonical : null
+      } catch {
+        return null
+      }
+    }
+
+    // 1. 当前任务授权的精确单文件（仅在文件已存在的 Hook 阶段允许，且绝不放行 saveDir 其他文件）
+    if (
+      (this.currentPhase === 'beforeFinalize' ||
+        this.currentPhase === 'afterComplete' ||
+        this.currentPhase === 'onError') &&
+      this.hookSaveDir &&
+      this.currentFsTaskHost?.filePath
+    ) {
+      const authorizedTaskFile = await verifyRegularFile(
+        this.hookSaveDir,
+        this.currentFsTaskHost.filePath
+      )
+      if (authorizedTaskFile) {
+        const requestedTaskCandidate = await verifyRegularFile(
+          this.hookSaveDir,
+          userInput
+        )
+        if (
+          requestedTaskCandidate &&
+          cmpPath(requestedTaskCandidate) === cmpPath(authorizedTaskFile)
+        ) {
+          return requestedTaskCandidate
+        }
+      }
+    }
+
+    // 2. beforeFinalize 阶段本插件已写入 staging 目录的中间产物
+    if (this.currentPhase === 'beforeFinalize' && this.hookStaging) {
+      const stagedInput = await verifyRegularFile(
+        this.hookStaging.dir,
+        userInput
+      )
+      if (stagedInput) return stagedInput
+    }
+
+    // 3. 本插件隔离存储目录 pluginStorageRoot 内的普通文件
+    const storageInput = await verifyRegularFile(storageRoot, userInput)
+    if (storageInput) return storageInput
+
+    throw new PluginCodedError(
+      'plugin.ffmpeg.input_disallowed',
+      `ffmpeg input ${userInput} resolves outside authorized plugin scope`
     )
-    if (kind === 'pluginStorage') return userOutput
-    if (kind === 'other') {
-      throw new PluginCodedError(
-        'plugin.ffmpeg.destination_phase_disallowed',
-        `ffmpeg output ${userOutput} resolves outside saveDir and plugin storage`
-      )
-    }
-    // kind === 'saveDir' — beforeFinalize + staging only.
-    if (this.currentPhase !== 'beforeFinalize') {
-      throw new PluginCodedError(
-        'plugin.ffmpeg.destination_phase_disallowed',
-        `ffmpeg cannot write to saveDir in ${this.currentPhase}; move this call into beforeFinalize or write to plugin storage`
-      )
-    }
-    if (!this.hookStaging) {
-      throw new PluginCodedError(
-        'plugin.ffmpeg.destination_phase_disallowed',
-        'ffmpeg saveDir write in beforeFinalize requires a FfmpegStaging in HookContextArgs'
-      )
-    }
-    const staged = this.hookStaging.redirectOutput(userOutput)
-    // ensureDir must precede assertQuota: assertQuota does a readdir of the staging dir.
-    await this.hookStaging.ensureDir()
-    await this.hookStaging.assertQuota()
-    return staged
   }
 
   private async dispatchFfmpeg(msg: BridgeCallMessage): Promise<unknown> {
+    if (
+      this.opts.manifest.contributes.operations &&
+      this.currentPhase === 'idle'
+    )
+      throw new PluginCodedError(
+        'plugin.command.access_denied',
+        'Selected-file access requires an operation context'
+      )
     const ffmpeg = this.opts.capabilityHost.ffmpeg
 
     // ── op lifecycle methods ───────────────────────────────────────────────
@@ -1447,26 +1743,23 @@ export class CapabilityBridge {
     }
 
     // ── launch methods ─────────────────────────────────────────────────────
+    // 注意：禁止向插件暴露原始 argv 透传接口 ffmpeg.run（GHSA-59h2-j577-hpph）
     if (msg.method === 'probe') {
       const [opts] = msg.args
       const parsed = ffmpegProbeSchema.parse(opts)
-      // probe returns a Promise<MediaInfo> directly, not an op handle.
-      return ffmpeg.probe(parsed)
-    }
-
-    if (msg.method === 'run') {
-      const [opts] = msg.args
-      const parsed = ffmpegRunSchema.parse(opts)
-      parsed.outputPath = await this.gateFfmpegOutput(parsed.outputPath)
-      const handle = ffmpeg.run(parsed)
-      const opId = this.registerFfmpegHandle(handle)
-      return { opId }
+      parsed.path = await this.gateFfmpegInput(parsed.path)
+      return ffmpeg.probe({ path: parsed.path, localOnly: true })
     }
 
     if (msg.method === 'transcode') {
       const [opts] = msg.args
       const parsed = ffmpegTranscodeSchema.parse(opts)
-      parsed.output = await this.gateFfmpegOutput(parsed.output)
+      const outputPolicy = this.classifyFfmpegOutputPolicy(parsed.output)
+      parsed.input = await this.gateFfmpegInput(parsed.input)
+      parsed.output = await this.materializeFfmpegOutput(
+        parsed.output,
+        outputPolicy
+      )
       const handle = ffmpeg.transcode(parsed)
       const opId = this.registerFfmpegHandle(handle)
       return { opId }
@@ -1475,7 +1768,12 @@ export class CapabilityBridge {
     if (msg.method === 'extractAudio') {
       const [opts] = msg.args
       const parsed = ffmpegExtractAudioSchema.parse(opts)
-      parsed.output = await this.gateFfmpegOutput(parsed.output)
+      const outputPolicy = this.classifyFfmpegOutputPolicy(parsed.output)
+      parsed.input = await this.gateFfmpegInput(parsed.input)
+      parsed.output = await this.materializeFfmpegOutput(
+        parsed.output,
+        outputPolicy
+      )
       const handle = ffmpeg.extractAudio(parsed)
       const opId = this.registerFfmpegHandle(handle)
       return { opId }
@@ -1484,8 +1782,14 @@ export class CapabilityBridge {
     if (msg.method === 'mergeStreams') {
       const [opts] = msg.args
       const parsed = ffmpegMergeStreamsSchema.parse(opts)
-      parsed.output = await this.gateFfmpegOutput(parsed.output)
-      const handle = ffmpeg.mergeStreams(parsed)
+      const outputPolicy = this.classifyFfmpegOutputPolicy(parsed.output)
+      parsed.videoInput = await this.gateFfmpegInput(parsed.videoInput)
+      parsed.audioInput = await this.gateFfmpegInput(parsed.audioInput)
+      parsed.output = await this.materializeFfmpegOutput(
+        parsed.output,
+        outputPolicy
+      )
+      const handle = ffmpeg.mergeStreams({ ...parsed, localOnly: true })
       const opId = this.registerFfmpegHandle(handle)
       return { opId }
     }
@@ -1493,7 +1797,12 @@ export class CapabilityBridge {
     if (msg.method === 'generateThumbnail') {
       const [opts] = msg.args
       const parsed = ffmpegThumbnailSchema.parse(opts)
-      parsed.output = await this.gateFfmpegOutput(parsed.output)
+      const outputPolicy = this.classifyFfmpegOutputPolicy(parsed.output)
+      parsed.input = await this.gateFfmpegInput(parsed.input)
+      parsed.output = await this.materializeFfmpegOutput(
+        parsed.output,
+        outputPolicy
+      )
       const handle = ffmpeg.generateThumbnail(parsed)
       const opId = this.registerFfmpegHandle(handle)
       return { opId }
@@ -1779,6 +2088,41 @@ export class CapabilityBridge {
     )
   }
 
+  async callOperation(
+    commandId: string,
+    args: unknown,
+    context: OperationExecution
+  ): Promise<unknown> {
+    context.signal.throwIfAborted()
+    if (this.operation) throw new Error('Operation already running')
+    const invocationId = this.nextCommandCallId
+    this.operation = { context, invocationId }
+    const abort = () => {
+      context.seal()
+      this.worker.postMessage({
+        type: 'event',
+        event: 'operationAbort',
+        jobId: context.jobId,
+      } satisfies HostToWorker)
+      const pending = this.pendingCommandCalls.get(invocationId)
+      this.pendingCommandCalls.delete(invocationId)
+      pending?.reject(new Error('pluginOperations.cancelled'))
+    }
+    context.signal.addEventListener('abort', abort, { once: true })
+    try {
+      const result = await this.callPlugin(commandId, args, 60 * 60_000)
+      await context.drain()
+      context.signal.throwIfAborted()
+      return result
+    } catch (error) {
+      context.seal()
+      throw error
+    } finally {
+      context.signal.removeEventListener('abort', abort)
+      this.operation = undefined
+    }
+  }
+
   /**
    * Invoke a registered command inside the plugin VM and await its result.
    * The command must have been registered during activation via commands.register().
@@ -1794,6 +2138,19 @@ export class CapabilityBridge {
     timeoutMs = 10_000,
     callChain?: PluginCallChain
   ): Promise<unknown> {
+    if (
+      this.opts.manifest.contributes.commands?.some(
+        (command) =>
+          command.id === commandId && command.execution === 'operation'
+      ) &&
+      this.operation?.invocationId !== this.nextCommandCallId
+    )
+      return Promise.reject(
+        new PluginCodedError(
+          'plugin.command.access_denied',
+          'Operation requires host authorization'
+        )
+      )
     const id = this.nextCommandCallId++
     const laneCallChain = callChain ?? currentPluginCallChain()
     const commandScope: CommandInvocationScopeV1 = {
@@ -1838,6 +2195,9 @@ export class CapabilityBridge {
         commandId,
         args,
         commandScope,
+        ...(this.operation?.invocationId === id
+          ? { operation: { jobId: this.operation.context.jobId } }
+          : {}),
       }
       this.worker.postMessage(msg)
     })
@@ -2050,8 +2410,12 @@ export class CapabilityBridge {
     for (const [opId] of matches) this.ffmpegOps.delete(opId)
   }
 
-  async dispose(): Promise<void> {
-    if (this.disposed) return
+  async dispose(force = false): Promise<void> {
+    if (force) this.forceDisposing = true
+    if (this.disposed) {
+      if (force) await this.worker.terminate()
+      return
+    }
     this.disposed = true
     this.failPendingHook('plugin.runtime.bridge_disposed', 'bridge disposed')
     const httpCalls = this.abortHttpCalls(() => true)
@@ -2060,8 +2424,11 @@ export class CapabilityBridge {
       entry.handle.abort()
     }
     this.ffmpegOps.clear()
-    await Promise.allSettled(httpCalls.map((entry) => entry.settled))
-    this.worker.postMessage({ type: 'event', event: 'shutdown' })
+    if (!force) {
+      await Promise.allSettled(httpCalls.map((entry) => entry.settled))
+      if (!this.forceDisposing)
+        this.worker.postMessage({ type: 'event', event: 'shutdown' })
+    }
     await this.worker.terminate()
   }
 

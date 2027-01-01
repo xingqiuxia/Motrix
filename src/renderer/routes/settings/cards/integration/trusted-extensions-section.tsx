@@ -1,3 +1,8 @@
+import {
+  ChevronRightIcon,
+  ExternalLinkIcon,
+  RemoveIcon,
+} from '@renderer/components/icons'
 import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -17,8 +22,7 @@ import {
 import { browserDisplayName } from '@renderer/lib/browser-name'
 import { cn } from '@renderer/lib/utils'
 import { EXTERNAL_URLS } from '@shared/external-urls'
-import type { TrustedExtensionInfo } from '@shared/protocol/bridge'
-import { ChevronRight, ExternalLink, Trash2 } from 'lucide-react'
+import type { Browser, TrustedExtensionInfo } from '@shared/protocol/bridge'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useTrustedExtensions } from './use-bridge'
@@ -28,8 +32,6 @@ const SOURCE_ORDER: Record<TrustedExtensionInfo['source'], number> = {
   'user-added': 1,
   imported: 2,
 }
-
-type Browser = 'chromium' | 'firefox'
 
 const OFFICIAL_EXTENSION_STORE_URLS = new Map([
   [
@@ -61,7 +63,7 @@ function ExtensionId({
       className="inline-flex max-w-full items-center gap-1 rounded-sm font-mono text-primary underline underline-offset-2 hover:no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       <span className="truncate">{id}</span>
-      <ExternalLink className="size-3 shrink-0" aria-hidden="true" />
+      <ExternalLinkIcon className="size-3 shrink-0" aria-hidden="true" />
     </a>
   ) : (
     <div className="truncate font-mono">{id}</div>
@@ -100,6 +102,7 @@ export function TrustedExtensionsSection({ disabled }: { disabled: boolean }) {
       value: 'firefox',
       label: t('settings.integration.browser.addTrusted.firefox'),
     },
+    { value: 'safari', label: browserDisplayName('safari') },
   ] satisfies ReadonlyArray<{ value: Browser; label: string }>
 
   const sorted = useMemo(
@@ -127,7 +130,11 @@ export function TrustedExtensionsSection({ disabled }: { disabled: boolean }) {
   }
 
   const idPlaceholder =
-    newBrowser === 'chromium' ? chromeIdHint() : firefoxIdHint()
+    newBrowser === 'safari'
+      ? 'app.example.extension'
+      : newBrowser === 'chromium'
+        ? chromeIdHint()
+        : firefoxIdHint()
 
   return (
     <div
@@ -140,12 +147,12 @@ export function TrustedExtensionsSection({ disabled }: { disabled: boolean }) {
               type="button"
               variant="ghost"
               size="sm"
-              className="-ml-2 flex h-7 w-full items-center justify-between pl-2 pr-0 text-xs text-muted-foreground hover:text-foregroun hover:bg-transparent dark:hover:bg-transparent"
+              className="-ms-2 flex h-7 w-full items-center justify-between ps-2 pe-0 text-xs text-muted-foreground hover:text-foregroun hover:bg-transparent dark:hover:bg-transparent"
             />
           }
         >
           <span className="flex items-center gap-1.5">
-            <ChevronRight
+            <ChevronRightIcon
               className={cn(
                 'size-3.5 transition-transform duration-150',
                 open && 'rotate-90'
@@ -208,11 +215,9 @@ export function TrustedExtensionsSection({ disabled }: { disabled: boolean }) {
                       variant="ghost"
                       className="size-6 text-muted-foreground hover:text-foreground"
                       onClick={() => void remove(it.id, it.browser)}
-                      aria-label={t(
-                        'settings.integration.browser.removeTrusted'
-                      )}
+                      aria-label={t('common.remove')}
                     >
-                      <Trash2 />
+                      <RemoveIcon />
                     </Button>
                   ) : (
                     <span />

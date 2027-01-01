@@ -42,27 +42,54 @@ describe('VirtualList', () => {
     expect(screen.getByTestId('header')).toBeDefined()
   })
 
-  it('exposes handle via ref', () => {
-    const ref = createRef<VirtualListHandle>()
-    render(
+  it.each(['native', 'custom'] as const)(
+    'exposes the actual %s viewport and its scroll position through the handle',
+    (scrollbar) => {
+      const ref = createRef<VirtualListHandle>()
+      const scrollRef = createRef<HTMLDivElement>()
+      render(
+        <VirtualList<TestItem>
+          ref={ref}
+          scrollRef={scrollRef}
+          scrollbar={scrollbar}
+          items={makeItems(100)}
+          getId={(item) => item.id}
+          rowHeight={40}
+          renderRow={({ item }) => <div>{item.label}</div>}
+        />
+      )
+      const viewport = screen.getByTestId('virtual-list-container')
+      expect(ref.current?.getContainerRef()).toBe(viewport)
+      expect(scrollRef.current).toBe(viewport)
+      expect(ref.current?.getScrollOffset()).toBe(0)
+
+      fireEvent.scroll(viewport, { target: { scrollTop: 120 } })
+      expect(ref.current?.getScrollOffset()).toBe(120)
+    }
+  )
+
+  it('appends the bottom inset as scroll space after the last row', () => {
+    const { container } = render(
       <VirtualList<TestItem>
-        ref={ref}
         items={makeItems(10)}
         getId={(item) => item.id}
         rowHeight={40}
+        bottomInset={220}
         renderRow={({ item }) => <div>{item.label}</div>}
       />
     )
-    expect(ref.current).not.toBeNull()
-    expect(typeof ref.current?.scrollToIndex).toBe('function')
-    expect(typeof ref.current?.getScrollOffset).toBe('function')
-    expect(typeof ref.current?.getContainerRef).toBe('function')
+    const scrollContainer = container.querySelector(
+      '[data-testid="virtual-list-container"]'
+    ) as HTMLElement
+    const spacer = scrollContainer.lastElementChild as HTMLElement
+    expect(spacer.getAttribute('aria-hidden')).toBe('true')
+    expect(spacer.style.height).toBe('220px')
   })
 
-  it('renders the scroll container div', () => {
+  it('omits bottom inset scroll space when zero', () => {
     const { container } = render(
       <VirtualList<TestItem>
-        items={makeItems(100)}
+        items={makeItems(10)}
         getId={(item) => item.id}
         rowHeight={40}
         renderRow={({ item }) => <div>{item.label}</div>}
@@ -70,18 +97,19 @@ describe('VirtualList', () => {
     )
     const scrollContainer = container.querySelector(
       '[data-testid="virtual-list-container"]'
-    )
-    expect(scrollContainer).not.toBeNull()
+    ) as HTMLElement
+    expect(scrollContainer.querySelector('[aria-hidden="true"]')).toBeNull()
   })
 
   it.each(['native', 'custom'] as const)(
     'retains active options and viewport semantics with %s scrollbars',
     (scrollbar) => {
+      // jsdom has no layout; provide the viewport's client dimensions.
       const height = vi
-        .spyOn(HTMLElement.prototype, 'offsetHeight', 'get')
+        .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
         .mockReturnValue(200)
       const width = vi
-        .spyOn(HTMLElement.prototype, 'offsetWidth', 'get')
+        .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
         .mockReturnValue(400)
       const { unmount } = render(
         <VirtualList<TestItem>

@@ -1,4 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod'
+import { RendererSubmissionNotice } from '@renderer/components/renderer-recovery-notice'
+import { taskFormFooter } from '@renderer/components/task-form-layout'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -21,7 +23,20 @@ import {
   TabsList,
   TabsTrigger,
 } from '@renderer/components/ui/tabs'
+import {
+  type BatchRename,
+  useBatchRename,
+} from '@renderer/hooks/use-batch-rename'
+import { useExitSnapshot } from '@renderer/hooks/use-exit-snapshot'
+import {
+  defaultMediaChoice,
+  useMediaDrafts,
+  videoDraftRows,
+} from '@renderer/hooks/use-media-drafts'
 import { invalidateTaskList } from '@renderer/hooks/use-task-list'
+import { useTransportMirror } from '@renderer/hooks/use-transport-mirror'
+import { useVideoToolStatus } from '@renderer/hooks/use-video-tool-status'
+import { mediaSelection } from '@renderer/lib/media-selection'
 import type { ParsedTorrentFile } from '@renderer/lib/parse-torrent-file'
 import { transport } from '@renderer/lib/transport'
 import { cn } from '@renderer/lib/utils'
@@ -30,6 +45,7 @@ import {
   usePlatformServices,
 } from '@renderer/platform/services'
 import { Commands } from '@shared/protocol/commands'
+import { Events } from '@shared/protocol/events'
 import { Queries } from '@shared/protocol/queries'
 import {
   type AddTaskFormValues,
@@ -41,7 +57,16 @@ import {
   type TorrentBatchCreateResult,
   type TorrentQueueAdvanceResult,
 } from '@shared/schemas/add-task'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import type { MediaSubmissionOption } from '@shared/schemas/media-selection'
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import {
   type DeepPartial,
   FormProvider,
@@ -51,14 +76,15 @@ import {
   useWatch,
 } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
-import { v4 as uuid } from 'uuid'
 import { AddTaskLayoutProvider } from './add-task-layout-context'
 import { AutoparserTabPanel } from './autoparser-tab-panel'
 import { FooterActions } from './footer-actions'
 import { LinksTabPanel } from './links-tab-panel'
+import { MediaDraftPanel } from './media-draft-panel'
+import { MediaSelectionPanel } from './media-selection-dialog'
 import {
-  createInputIdentity,
   forgetPendingCreate,
+  identifyCreateInputs,
   readPendingCreates,
   rememberPendingCreate,
 } from './pending-create-inputs'
@@ -77,11 +103,19 @@ import {
 } from './use-external-hydration'
 
 interface AddTaskFormProps {
+  /** Re-download forms use HTTP fields and create a separate task. */
+  purpose?: 'create' | 'redownload'
+  /** Separate a new download intent from the original task's pending receipt. */
+  createRequestScope?: string
+  /** A closing dialog retains its draft but must stop accepting submissions. */
+  active?: boolean
   initialTorrentFiles?: ParsedTorrentFile[]
   onDraftStateChange?: (dirty: boolean, busy: boolean) => void
   defaultValues?: DeepPartial<AddTaskFormValues>
   onSubmitSuccess?: (taskId: string) => void
   onCancel: () => void
+  onOpenMediaSettings?: () => void
+  onMediaSelectionClosed?: () => void
   onAdvancedOpenChange?: (expanded: boolean) => void
   presentation?: 'dialog' | 'window'
   subscribeEvents?: boolean
@@ -107,6 +141,15 @@ function notifyTaskCreateFailure(
   notify: PlatformServices['notify'],
   reason: string | null
 ): void {
+  if (
+    reason &&
+    /^task\.storage\.(incomplete|resumeFailed|errors\.(unavailable|busy|destination|conflict|engine|failed|cancelled))$/.test(
+      reason
+    )
+  ) {
+    notify('error', reason)
+    return
+  }
   if (!reason) {
     notify('error', 'task.add.createFailed')
     return
@@ -128,18 +171,39 @@ function notifyTaskCreateFailure(
 }
 
 export function AddTaskForm({
+  purpose = 'create',
+  createRequestScope,
+  active = true,
   defaultValues,
   initialTorrentFiles,
   onDraftStateChange,
   onSubmitSuccess,
   onCancel,
+  onMediaSelectionClosed = onCancel,
+  onOpenMediaSettings,
   onAdvancedOpenChange,
   presentation = 'window',
   subscribeEvents = true,
 }: AddTaskFormProps) {
   const platform = usePlatformServices()
   const { t } = useTranslation()
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const footerRef = useRef<HTMLDivElement>(null)
   const [submitting, setSubmitting] = useState(false)
+  const [askMagnetFiles, setAskMagnetFiles] = useState(false)
+  const [askMedia, setAskMedia] = useState(false)
+  const [pickerIds, setPickerIds] = useState<string[] | null>(() =>
+    defaultValues?.tab === 'links' && defaultValues.mediaSelectionId
+      ? [defaultValues.mediaSelectionId]
+      : null
+  )
+  const [showPending, setShowPending] = useState(Boolean(pickerIds))
+  const [footer, setFooter] = useState<HTMLDivElement | null>(null)
+  const attachFooter = useCallback((el: HTMLDivElement | null) => {
+    footerRef.current = el
+    setFooter(el)
+  }, [])
+  const [mediaExtractionEnabled, setMediaExtractionEnabled] = useState(false)
   const [initialSubmissionInputs] = useState(readPendingCreates)
   const submissionInputs = useRef(initialSubmissionInputs)
   const [advancingTorrent, setAdvancingTorrent] = useState(false)
@@ -155,6 +219,10 @@ export function AddTaskForm({
     draft?: string
     line?: number
   } | null>(null)
+  const conflictPresentation = useExitSnapshot(
+    duplicateConflict !== null,
+    duplicateConflict
+  )
 
   const form = useForm<AddTaskFormValues>({
     resolver: zodResolver(addTaskFormSchema) as Resolver<AddTaskFormValues>,
@@ -162,13 +230,100 @@ export function AddTaskForm({
     defaultValues: { ...BASE_DEFAULTS, ...defaultValues } as AddTaskFormValues,
   })
 
+  useTransportMirror({
+    events: [Events.MediaToolsChanged],
+    refreshOnSettingsSave: true,
+    load: async (stale, read) => {
+      const settings = (await read(Queries.GetSettings)) as {
+        app?: { defaultSaveDir?: string; magnetFileSelection?: boolean }
+        media?: { ytdlpEnabled?: boolean; selectBeforeDownload?: boolean }
+      }
+      if (!stale()) {
+        if (
+          settings?.app?.defaultSaveDir &&
+          !form.getValues('saveDir') &&
+          !form.getFieldState('saveDir').isDirty
+        ) {
+          form.setValue('saveDir', settings.app.defaultSaveDir, {
+            shouldValidate: false,
+          })
+        }
+        setAskMagnetFiles(settings?.app?.magnetFileSelection === true)
+        setMediaExtractionEnabled(settings?.media?.ytdlpEnabled === true)
+        setAskMedia(settings?.media?.selectBeforeDownload === true)
+      }
+    },
+  })
+  const [text, explicit, taskProxy, tab] = useWatch({
+    control: form.control,
+    name: ['urls', 'parseAsVideoUrls', 'allProxy', 'tab'],
+  })
+  const previewActive =
+    purpose === 'create' && active && tab === 'links' && !showPending
+  const batchRename = useBatchRename(
+    form,
+    text ?? '',
+    active && tab === 'links' && !showPending
+  )
+  const rows = useMemo(
+    () => videoDraftRows(text ?? '', explicit, taskProxy?.trim() ?? ''),
+    [text, explicit, taskProxy]
+  )
+  const tool = useVideoToolStatus(previewActive && rows.length > 0)
+  // Keep completed choices across a tool recheck. Only a ready tool starts previews.
+  const drafts = useMediaDrafts(
+    rows,
+    taskProxy?.trim() ?? '',
+    mediaExtractionEnabled &&
+      (tool.status === 'ready' || tool.status === 'checking'),
+    previewActive && tool.status === 'ready'
+  )
   const dirty = form.formState.isDirty
-  useEffect(() => {
+  const hasUnderlyingDraft = useCallback(() => {
+    return Boolean(
+      form.getValues('urls')?.trim() ||
+        form.getValues('magnetUri') ||
+        form.getValues('torrentMeta') ||
+        Object.keys(form.formState.dirtyFields).some(
+          (key) => key !== 'tab' && key !== 'urls'
+        )
+    )
+  }, [form])
+  const restoreDraft = useRef(false)
+  const openMediaPicker = useCallback(
+    (id?: string) => {
+      if (
+        id &&
+        (submitting || batchSubmitting || advancingTorrent || pickerIds)
+      )
+        return
+      restoreDraft.current = !!id && hasUnderlyingDraft()
+      setPickerIds(id ? [id] : null)
+      setShowPending(!!id)
+    },
+    [
+      hasUnderlyingDraft,
+      submitting,
+      batchSubmitting,
+      advancingTorrent,
+      pickerIds,
+    ]
+  )
+  // Publish draft protection before the next key can close the host surface.
+  useLayoutEffect(() => {
     onDraftStateChange?.(
-      dirty,
+      dirty && (!pickerIds || !!form.getValues('urls') || restoreDraft.current),
       submitting || batchSubmitting || advancingTorrent
     )
-  }, [dirty, submitting, batchSubmitting, advancingTorrent, onDraftStateChange])
+  }, [
+    dirty,
+    pickerIds,
+    form,
+    submitting,
+    batchSubmitting,
+    advancingTorrent,
+    onDraftStateChange,
+  ])
 
   const openHydrationRequest = useRef(0)
 
@@ -187,7 +342,6 @@ export function AddTaskForm({
           }
         }
         if (request !== openHydrationRequest.current) return
-
         if (
           context?.refreshDefaultSaveDir &&
           !form.getFieldState('saveDir').isDirty &&
@@ -287,32 +441,9 @@ export function AddTaskForm({
     subscribeEvents,
     hydrateOpenState,
     handleTorrentQueueChanged,
-    onSubmitSuccess
+    onSubmitSuccess,
+    openMediaPicker
   )
-
-  // Backfill the default save directory for the initially mounted form.
-  // Desktop opens refresh it again through hydrateOpenState above.
-  useEffect(() => {
-    let cancelled = false
-    ;(async () => {
-      try {
-        const settings = (await transport.invoke(Queries.GetSettings)) as {
-          app?: { defaultSaveDir?: string }
-        }
-        const dir = settings?.app?.defaultSaveDir
-        if (!cancelled && dir && !form.getValues('saveDir')) {
-          form.setValue('saveDir' as never, dir as never, {
-            shouldValidate: false,
-          })
-        }
-      } catch {
-        // Best effort — local defaults keep the form usable.
-      }
-    })()
-    return () => {
-      cancelled = true
-    }
-  }, [form])
 
   // Only immediately visible in-page dialogs read the clipboard on mount.
   // Desktop opens are triggered after SetAddTaskMode resets the precreated
@@ -394,7 +525,7 @@ export function AddTaskForm({
   }, [advanceTorrentQueue, hasNextQueuedTorrent, onCancel])
 
   const handleDownloadAllTorrents = useCallback(async () => {
-    if (!hasNextQueuedTorrent()) return
+    if (!active || !hasNextQueuedTorrent()) return
     setBatchSubmitting(true)
     try {
       const parsedValues = addTaskFormSchema.safeParse(form.getValues())
@@ -494,47 +625,97 @@ export function AddTaskForm({
     } finally {
       setBatchSubmitting(false)
     }
-  }, [form, hasNextQueuedTorrent, localTorrentQueue, onSubmitSuccess, platform])
+  }, [
+    active,
+    form,
+    hasNextQueuedTorrent,
+    localTorrentQueue,
+    onSubmitSuccess,
+    platform,
+  ])
 
   const onSubmit = useCallback(
-    async (values: AddTaskFormValues) => {
-      if (submitting || advancingTorrent || batchSubmitting) return
+    async (
+      values: AddTaskFormValues,
+      intent: 'download' | 'later' | 'rest' = 'download'
+    ) => {
+      if (!active || submitting || advancingTorrent || batchSubmitting) return
+      if (!batchRename.matches(values)) return
       setSubmitting(true)
       try {
         form.clearErrors('urls')
-        const requests = formValuesToTaskCreateRequests(values)
+        form.clearErrors('root.torrentSubmission')
+        const requests = formValuesToTaskCreateRequests(
+          values,
+          batchRename.names
+        )
         const lines = values.tab === 'links' ? parseUrlLines(values.urls) : []
         const validLines = lines.filter((line) => line.valid)
-        const unused = [
-          ...new Map(
-            [...readPendingCreates(), ...submissionInputs.current].map(
-              (input) => [input.id, input]
-            )
-          ).values(),
-        ]
-        const inputs = requests.map((request) => {
-          const identity = createInputIdentity(request)
-          const index = unused.findIndex((input) => input.identity === identity)
-          return index < 0
-            ? { id: uuid(), identity }
-            : unused.splice(index, 1)[0]
-        })
+        const inputs = identifyCreateInputs(
+          requests,
+          submissionInputs.current,
+          createRequestScope
+        )
         submissionInputs.current = inputs
         const completedLines = new Set<number>()
         const successes: Array<
           Extract<TaskCreateCommandResult, { gid: string }>
         > = []
-        let failed = lines.length - validLines.length
+        let failed = intent === 'later' ? 0 : lines.length - validLines.length
         let firstFailureReason: string | null = null
         let unconfirmed = false
         let blockedByConflict = false
+        const queued: string[] = []
+        const mediaBatch: Array<{ request: TaskCreateRequest; index: number }> =
+          []
+        const options: Record<string, MediaSubmissionOption> = {}
+        const submissionRows =
+          values.tab === 'links'
+            ? videoDraftRows(
+                values.urls,
+                values.parseAsVideoUrls,
+                values.allProxy?.trim() ?? ''
+              )
+            : []
+        const rowsByLine = new Map(submissionRows.map((row) => [row.line, row]))
         for (const [index, originalRequest] of requests.entries()) {
           const request =
             originalRequest.type === 'http'
               ? { ...originalRequest, requestId: inputs[index].id }
               : originalRequest
           try {
+            const row = rowsByLine.get(validLines[index]?.line)
+            const draft = row && drafts.get(row.key)
+            const media =
+              purpose === 'create' &&
+              mediaExtractionEnabled &&
+              request.type === 'http' &&
+              !!row
+            if (intent === 'later' && !media) continue
             if (request.type === 'http') rememberPendingCreate(inputs[index])
+            if (
+              media &&
+              (askMedia || draft?.catalog || intent !== 'download')
+            ) {
+              const defaultsForRest =
+                intent === 'rest' && row.key !== drafts.current?.key
+              options[inputs[index].id] = {
+                previewId: draft?.id,
+                choice: defaultsForRest
+                  ? defaultMediaChoice
+                  : (draft?.choice ?? defaultMediaChoice),
+                mode:
+                  defaultsForRest && draft?.catalog?.defaultAvailable === false
+                    ? 'wait'
+                    : intent === 'later'
+                      ? 'later'
+                      : askMedia && !draft?.catalog && !defaultsForRest
+                        ? 'wait'
+                        : 'download',
+              }
+              mediaBatch.push({ request, index })
+              continue
+            }
             const result = (await transport.invoke(
               Commands.CreateTask,
               request
@@ -574,20 +755,30 @@ export function AddTaskForm({
           } catch (err) {
             failed += 1
             if (request.type === 'http') unconfirmed = true
-            firstFailureReason ??= taskCreateFailureReason(err)
+            firstFailureReason ??= taskCreateFailureReason(err, t)
             console.error(err)
           }
         }
+        if (mediaBatch.length) {
+          try {
+            await mediaSelection({
+              action: 'prepare',
+              options,
+              requests: mediaBatch.map((item) => item.request),
+            })
+            for (const { index } of mediaBatch) {
+              queued.push(inputs[index].id)
+              if (validLines[index]) completedLines.add(validLines[index].line)
+              forgetPendingCreate(inputs[index].id)
+            }
+          } catch (err) {
+            failed += mediaBatch.length
+            unconfirmed = true
+            firstFailureReason ??= taskCreateFailureReason(err, t)
+          }
+        }
         if (values.tab === 'links' && form.getValues('urls') === values.urls) {
-          form.setValue(
-            'urls',
-            values.urls
-              .split('\n')
-              .filter((_, index) => !completedLines.has(index))
-              .join('\n'),
-            // A concurrent resolver pass would erase the submission error below.
-            { shouldDirty: true, shouldValidate: false }
-          )
+          batchRename.removeCompleted(completedLines)
           submissionInputs.current = inputs.filter(
             (_, index) => !completedLines.has(validLines[index]?.line)
           )
@@ -608,13 +799,34 @@ export function AddTaskForm({
                 : null
             )
         }
-        if (firstFailureReason)
+        if (failed > 0 && values.tab === 'torrent' && !blockedByConflict) {
+          form.setError('root.torrentSubmission', {
+            type: 'submission',
+            message: firstFailureReason
+              ? t('task.add.createFailedWithReason', {
+                  reason: firstFailureReason,
+                })
+              : t('task.add.createFailed'),
+          })
+        }
+        if (firstFailureReason && values.tab === 'links')
           form.setError('urls', {
             type: 'submission',
             message: unconfirmed
               ? `${firstFailureReason}\n${t('task.add.submissionUnconfirmed')}`
               : firstFailureReason,
           })
+        if (queued.length) {
+          invalidateTaskList()
+          const waiting = queued.filter((id) => options[id].mode === 'wait')
+          if (waiting.length) {
+            setPickerIds(waiting)
+            setShowPending(true)
+          } else if (!failed && !form.getValues('urls')) {
+            onSubmitSuccess?.(queued[0])
+            return
+          }
+        }
         if (blockedByConflict) return
         if (failed === 0 && successes.length > 0) {
           platform.notify('info', 'task.add.created')
@@ -626,7 +838,7 @@ export function AddTaskForm({
         } else if (failed > 0) {
           notifyTaskCreateFailure(platform.notify, firstFailureReason)
         }
-        if (successes.length > 0 && failed === 0) {
+        if (!queued.length && successes.length > 0 && failed === 0) {
           await completeCurrentSubmission(
             successes[0].taskId ?? successes[0].gid
           )
@@ -644,9 +856,17 @@ export function AddTaskForm({
       }
     },
     [
+      active,
       advancingTorrent,
       batchSubmitting,
+      askMedia,
+      batchRename,
+      drafts,
+      onSubmitSuccess,
+      mediaExtractionEnabled,
+      purpose,
       completeCurrentSubmission,
+      createRequestScope,
       onCancel,
       platform,
       submitting,
@@ -661,65 +881,79 @@ export function AddTaskForm({
       setDuplicateConflict(null)
       if (conflict?.draft !== undefined && conflict.line !== undefined) {
         if (form.getValues('urls') !== conflict.draft) return
-        const remaining = conflict.draft
-          .split('\n')
-          .filter((_, index) => index !== conflict.line)
-          .join('\n')
-        form.setValue('urls', remaining, {
-          shouldDirty: true,
-          shouldValidate: true,
-        })
-        if (remaining.trim()) return
+        batchRename.removeCompleted(new Set([conflict.line]))
+        if (form.getValues('urls')?.trim()) return
       }
       await completeCurrentSubmission(taskId)
     },
-    [duplicateConflict, form, completeCurrentSubmission]
+    [duplicateConflict, form, completeCurrentSubmission, batchRename]
   )
 
-  const createSeparateCopy = useCallback(async () => {
-    if (!duplicateConflict) return
-    setSubmitting(true)
-    try {
-      const result = (await transport.invoke(Commands.CreateTask, {
-        ...duplicateConflict.request,
-        duplicatePolicy: 'create-copy',
-      })) as TaskCreateCommandResult
-      if (result.outcome === 'invalid-source') {
-        platform.notify(
-          'error',
-          `task.add.sourceErrors.${result.failure.diagnostic.reason}`
-        )
-        return
-      }
-      if (result.outcome === 'skipped') {
-        // Destination-collision policy skipped the copy (file exists /
-        // already downloading). The main process already notified the
-        // center; announce the file here too.
+  const createSeparateCopy = useCallback(
+    async (policy: 'create-copy' | 'use-existing' = 'create-copy') => {
+      if (!active || !duplicateConflict) return
+      setSubmitting(true)
+      try {
+        const result = (await transport.invoke(Commands.CreateTask, {
+          ...duplicateConflict.request,
+          duplicatePolicy: policy,
+        })) as TaskCreateCommandResult
+        if (result.outcome === 'invalid-source') {
+          platform.notify(
+            'error',
+            `task.add.sourceErrors.${result.failure.diagnostic.reason}`
+          )
+          return
+        }
+        if (result.outcome === 'skipped') {
+          // Destination-collision policy skipped the copy (file exists /
+          // already downloading). The main process already notified the
+          // center; announce the file here too.
+          setDuplicateConflict(null)
+          platform.notify('warn', 'task.add.skippedFile', {
+            name: result.name,
+          })
+          return
+        }
+        if (result.outcome === 'conflict') {
+          setDuplicateConflict({ ...duplicateConflict, result })
+          return
+        }
+        invalidateTaskList()
         setDuplicateConflict(null)
-        platform.notify('warn', 'task.add.skippedFile', {
-          name: result.name,
-        })
-        return
+        platform.notify(
+          'info',
+          policy === 'use-existing'
+            ? 'task.storage.resumed'
+            : 'task.add.createdCopy'
+        )
+        await completeConflict(result.taskId)
+      } catch (error) {
+        console.error(error)
+        notifyTaskCreateFailure(
+          platform.notify,
+          taskCreateFailureReason(error, t)
+        )
+      } finally {
+        setSubmitting(false)
       }
-      if (result.outcome === 'conflict') {
-        setDuplicateConflict({ ...duplicateConflict, result })
-        return
-      }
-      invalidateTaskList()
-      setDuplicateConflict(null)
-      platform.notify('info', 'task.add.createdCopy')
-      await completeConflict(result.taskId)
-    } catch (error) {
-      console.error(error)
-      notifyTaskCreateFailure(platform.notify, taskCreateFailureReason(error))
-    } finally {
-      setSubmitting(false)
-    }
-  }, [completeConflict, duplicateConflict, platform])
+    },
+    [t, active, completeConflict, duplicateConflict, platform]
+  )
 
-  // ⌘↵ / Ctrl+Enter submit
+  // Submit only the focused form, never a draft underneath another dialog.
   useEffect(() => {
+    if (showPending || !active) return
     const handler = (e: KeyboardEvent) => {
+      const focused = document.activeElement
+      if (
+        e.defaultPrevented ||
+        !(
+          bodyRef.current?.contains(focused) ||
+          footerRef.current?.contains(focused)
+        )
+      )
+        return
       if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
         e.preventDefault()
         const values = form.getValues()
@@ -728,17 +962,32 @@ export function AddTaskForm({
           !parseUrlLines(values.urls).some((line) => line.valid)
         )
           return
-        void form.handleSubmit(onSubmit)()
+        void form.handleSubmit((v) => onSubmit(v))()
       }
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [form, onSubmit])
+  }, [active, form, onSubmit, showPending])
 
+  const busy = submitting || advancingTorrent || batchSubmitting
+  const closePicker = () => {
+    setPickerIds(null)
+    if (showPending) {
+      setShowPending(false)
+      if (
+        !restoreDraft.current &&
+        !form.getValues('urls') &&
+        form.getValues('tab') !== 'torrent'
+      )
+        onMediaSelectionClosed()
+    }
+    restoreDraft.current = false
+  }
   return (
     <AddTaskLayoutProvider onAdvancedOpenChange={onAdvancedOpenChange}>
       <FormProvider {...form}>
         <ScrollArea
+          ref={bodyRef}
           data-slot="add-task-form-body"
           className={cn(presentation === 'dialog' ? 'flex-auto' : 'flex-1')}
         >
@@ -754,27 +1003,94 @@ export function AddTaskForm({
               )}
               style={{ minWidth: '100%' }}
             >
-              <TabsSection
-                onTorrentFilesLoaded={handleLocalTorrentFilesLoaded}
-              />
+              {form.watch('tab') === 'torrent' &&
+                form.formState.errors.root?.torrentSubmission?.message && (
+                  <p role="alert" className="mb-2 text-sm text-destructive">
+                    {form.formState.errors.root.torrentSubmission.message}
+                  </p>
+                )}
+              <RendererSubmissionNotice className="mb-3 mt-1" />
+              {purpose === 'redownload' ? (
+                <LinksTabPanel advancedDefaultOpen batchRename={batchRename} />
+              ) : (
+                <TabsSection
+                  batchRename={batchRename}
+                  pending={
+                    showPending && pickerIds ? (
+                      <MediaSelectionPanel
+                        ids={pickerIds}
+                        footer={footer}
+                        onClose={closePicker}
+                      />
+                    ) : null
+                  }
+                  preview={
+                    previewActive && (
+                      <MediaDraftPanel
+                        drafts={drafts}
+                        tool={tool}
+                        ask={askMedia}
+                        onOpenSettings={onOpenMediaSettings}
+                      />
+                    )
+                  }
+                  busy={busy}
+                  onLeavePending={() => {
+                    setShowPending(false)
+                    setPickerIds(null)
+                  }}
+                  onTorrentFilesLoaded={handleLocalTorrentFilesLoaded}
+                  allowMagnetDownloadOption={askMagnetFiles}
+                  allowVideoPageOption={mediaExtractionEnabled}
+                />
+              )}
             </ScrollAreaContent>
           </ScrollAreaViewport>
           <ScrollBar />
         </ScrollArea>
         <div
+          ref={attachFooter}
           data-slot="add-task-form-footer"
           className={cn(
-            'w-full shrink-0 border-t-[0.5px] border-border bg-background px-4 py-3',
+            taskFormFooter,
             presentation === 'window' && 'fixed bottom-0 left-0'
           )}
         >
-          <FooterActionsBridge
-            onCancel={() => void handleCancel()}
-            onDownloadAll={handleDownloadAllTorrents}
-            onSubmit={() => void form.handleSubmit(onSubmit)()}
-            submitting={submitting || advancingTorrent || batchSubmitting}
-            torrentQueue={torrentQueue}
-          />
+          {!showPending && (
+            <FooterActionsBridge
+              submitLabel={
+                purpose === 'redownload'
+                  ? t('panel.downloads.action.redownload')
+                  : undefined
+              }
+              onCancel={() => void handleCancel()}
+              disableDownload={
+                previewActive &&
+                rows.some((row) => {
+                  const d = drafts.get(row.key)
+                  return (
+                    d?.catalog?.defaultAvailable === false &&
+                    d.choice.height === null
+                  )
+                })
+              }
+              onDefer={
+                previewActive && mediaExtractionEnabled && rows.length
+                  ? () => void form.handleSubmit((v) => onSubmit(v, 'later'))()
+                  : undefined
+              }
+              onDefaults={
+                previewActive && mediaExtractionEnabled && rows.length > 1
+                  ? () => void form.handleSubmit((v) => onSubmit(v, 'rest'))()
+                  : undefined
+              }
+              onDownloadAll={handleDownloadAllTorrents}
+              onSubmit={() => void form.handleSubmit((v) => onSubmit(v))()}
+              canSubmitLinks={batchRename.canSubmit}
+              submitting={submitting || advancingTorrent || batchSubmitting}
+              torrentQueue={torrentQueue}
+            />
+          )}
         </div>
         <AlertDialog
           open={duplicateConflict !== null}
@@ -787,22 +1103,25 @@ export function AddTaskForm({
               </AlertDialogTitle>
               <AlertDialogDescription>
                 {t(
-                  `task.add.duplicate.${duplicateConflict?.result.conflict.reason}`,
+                  `task.add.duplicate.${conflictPresentation?.result.conflict.reason}`,
                   {
                     name:
-                      duplicateConflict?.result.conflict.existingTaskName ??
+                      conflictPresentation?.result.conflict.existingTaskName ??
                       t('task.add.duplicate.filesOnDisk'),
                   }
                 )}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
-              <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
-              {duplicateConflict?.result.conflict.existingTaskId && (
+              <AlertDialogCancel disabled={submitting}>
+                {t('common.cancel')}
+              </AlertDialogCancel>
+              {conflictPresentation?.result.conflict.existingTaskId && (
                 <AlertDialogAction
+                  disabled={!duplicateConflict || submitting}
                   onClick={() => {
                     const taskId =
-                      duplicateConflict.result.conflict.existingTaskId
+                      duplicateConflict?.result.conflict.existingTaskId
                     setDuplicateConflict(null)
                     if (taskId) void completeConflict(taskId)
                   }}
@@ -810,8 +1129,30 @@ export function AddTaskForm({
                   {t('task.add.duplicate.showExisting')}
                 </AlertDialogAction>
               )}
-              {duplicateConflict?.result.conflict.canCreateCopy && (
-                <AlertDialogAction onClick={() => void createSeparateCopy()}>
+              {conflictPresentation?.request.type === 'bt' &&
+                !conflictPresentation.request.existingTaskId &&
+                conflictPresentation.request.payload.kind ===
+                  'torrent-base64' &&
+                conflictPresentation.result.conflict.reason ===
+                  'existing-files' && (
+                  <AlertDialogAction
+                    disabled={!duplicateConflict || submitting}
+                    onClick={(event) => {
+                      event.preventDefault()
+                      void createSeparateCopy('use-existing')
+                    }}
+                  >
+                    {t('task.storage.useExisting')}
+                  </AlertDialogAction>
+                )}
+              {conflictPresentation?.result.conflict.canCreateCopy && (
+                <AlertDialogAction
+                  disabled={!duplicateConflict || submitting}
+                  onClick={(event) => {
+                    event.preventDefault()
+                    void createSeparateCopy()
+                  }}
+                >
                   {t('task.add.duplicate.createCopy')}
                 </AlertDialogAction>
               )}
@@ -824,19 +1165,39 @@ export function AddTaskForm({
 }
 
 function TabsSection({
+  batchRename,
+  pending,
+  preview,
+  busy,
+  onLeavePending,
   onTorrentFilesLoaded,
+  allowVideoPageOption,
+  allowMagnetDownloadOption,
 }: {
+  batchRename: BatchRename
+  pending: ReactNode
+  preview: ReactNode
+  busy: boolean
+  onLeavePending: () => void
   onTorrentFilesLoaded: (files: ParsedTorrentFile[]) => void
+  allowVideoPageOption: boolean
+  allowMagnetDownloadOption: boolean
 }) {
   const { t } = useTranslation()
   const { setValue } = useFormContext<AddTaskFormValues>()
   const tab = useWatch<AddTaskFormValues, 'tab'>({ name: 'tab' })
   return (
     <Tabs
-      value={tab ?? 'links'}
-      onValueChange={(v) =>
-        setValue('tab' as never, v as never, { shouldDirty: true })
-      }
+      value={pending ? 'links' : (tab ?? 'links')}
+      onValueChange={(v) => {
+        if (busy) return
+        if (pending) onLeavePending()
+        if (
+          (v === 'links' || v === 'autoparser' || v === 'torrent') &&
+          tab !== v
+        )
+          setValue('tab', v, { shouldDirty: true })
+      }}
       className="flex min-h-0 flex-1 flex-col"
     >
       <TabsList className="shrink-0 bg-tab-background">
@@ -851,14 +1212,21 @@ function TabsSection({
         keepMounted
         className="mt-2 flex min-h-0 min-w-0 flex-1 data-hidden:hidden"
       >
-        <LinksTabPanel />
+        {pending || (
+          <LinksTabPanel
+            batchRename={batchRename}
+            allowMagnetDownloadOption={allowMagnetDownloadOption}
+            allowVideoPageOption={allowVideoPageOption}
+            preview={preview}
+          />
+        )}
       </TabsContent>
       <TabsContent
         value="autoparser"
         keepMounted
         className="mt-2 flex min-h-0 min-w-0 flex-1 data-hidden:hidden"
       >
-        <AutoparserTabPanel />
+        {tab === 'autoparser' && <AutoparserTabPanel />}
       </TabsContent>
       <TabsContent
         value="torrent"
@@ -872,12 +1240,22 @@ function TabsSection({
 }
 
 function FooterActionsBridge({
+  canSubmitLinks,
+  disableDownload,
+  onDefer,
+  onDefaults,
+  submitLabel,
   onCancel,
   onDownloadAll,
   onSubmit,
   submitting,
   torrentQueue,
 }: {
+  canSubmitLinks: boolean
+  disableDownload?: boolean
+  onDefer?: () => void
+  onDefaults?: () => void
+  submitLabel?: string
   onCancel: () => void
   onDownloadAll: () => void
   onSubmit: () => void
@@ -885,7 +1263,6 @@ function FooterActionsBridge({
   torrentQueue: TorrentQueueState | null
 }) {
   const tab = useWatch<AddTaskFormValues, 'tab'>({ name: 'tab' })
-  const urls = useWatch<AddTaskFormValues, 'urls'>({ name: 'urls' })
   const saveDir = useWatch<AddTaskFormValues, 'saveDir'>({ name: 'saveDir' })
   const selectedFiles = useWatch<AddTaskFormValues, 'selectedFiles'>({
     name: 'selectedFiles',
@@ -901,18 +1278,20 @@ function FooterActionsBridge({
   })
 
   const hasSaveDir = Boolean((saveDir ?? '').trim())
-  const inputLines = tab === 'links' ? parseUrlLines(urls ?? '') : []
-  const validLinks = inputLines.filter((line) => line.valid).length
   const canSubmit =
     hasSaveDir &&
     (tab === 'links'
-      ? validLinks > 0
+      ? canSubmitLinks
       : tab === 'autoparser'
         ? Boolean(parseResult) && (selectedLinks ?? []).length > 0
         : Boolean(torrentMeta) && (selectedFiles ?? []).length > 0)
 
   return (
     <FooterActions
+      disableDownload={disableDownload}
+      onDefer={onDefer}
+      onDefaults={onDefaults}
+      submitLabel={submitLabel}
       submitting={submitting}
       canSubmit={canSubmit}
       torrentQueue={

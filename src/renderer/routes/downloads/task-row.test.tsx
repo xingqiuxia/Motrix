@@ -17,7 +17,12 @@ vi.mock('@renderer/components/ui/toast', () => ({
 import '@renderer/lib/i18n'
 import { DownloadErrorCode } from '@shared/errors'
 import type { DownloadTask } from '@shared/types/task'
-import { TaskKind, TaskStatus, TaskType } from '@shared/types/task'
+import {
+  makeDefaultBtExtension,
+  TaskKind,
+  TaskStatus,
+  TaskType,
+} from '@shared/types/task'
 import { makeDownloadTask } from '@test-utils/task'
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
@@ -62,6 +67,90 @@ function getEtaCell(container: HTMLElement): Element {
 }
 
 describe('TaskRow', () => {
+  it('keeps the missing label visible when the status column is hidden', async () => {
+    render(
+      <TaskRow
+        task={fake({ status: TaskStatus.Completed })}
+        rowProps={rowProps}
+        outputMissing
+        columns={[{ id: 'name', width: 240, visible: true }]}
+      />
+    )
+
+    expect(await screen.findByText('File missing')).toBeInTheDocument()
+  })
+
+  it('advances the bar within the same rounded display percentage', () => {
+    const task = fake({ progress: 0.350625 })
+    const { rerender } = render(<TaskRow task={task} rowProps={rowProps} />)
+    expect(screen.getByText('35.1%')).toBeInTheDocument()
+    expect(screen.getByRole('progressbar')).toHaveAttribute(
+      'aria-valuenow',
+      '35.0625'
+    )
+    rerender(
+      <TaskRow task={{ ...task, progress: 0.3514 }} rowProps={rowProps} />
+    )
+    expect(screen.getByText('35.1%')).toBeInTheDocument()
+    expect(screen.getByRole('progressbar')).toHaveAttribute(
+      'aria-valuenow',
+      '35.14'
+    )
+  })
+
+  it('shows the transfer size until the merged file is measured and leaves unknown sizes blank', () => {
+    const download = {
+      progress: 0.761,
+      completedParts: 1,
+      totalParts: 2,
+      totalBytes: 283_730_311,
+    }
+    const media = makeMediaProgress({ download })
+    const task = fake({
+      kind: TaskKind.Mux,
+      mediaProgress: media,
+      sizeWhenDone: 0,
+    })
+    const row = (overrides: Partial<DownloadTask> = {}) => (
+      <TaskRow task={{ ...task, ...overrides }} rowProps={rowProps} />
+    )
+    const { rerender } = render(row())
+    expect(screen.getByText('283.73 MB')).toBeInTheDocument()
+    expect(screen.getByText('76.1%')).toBeInTheDocument()
+    expect(screen.getAllByText('Downloading', { exact: true })).toHaveLength(1)
+    rerender(row({ status: TaskStatus.Paused }))
+    expect(screen.getByText('283.73 MB')).toBeInTheDocument()
+    rerender(
+      row({
+        mediaProgress: makeMediaProgress({
+          phase: 'muxing',
+          download,
+          muxProgress: 0.42,
+        }),
+      })
+    )
+    expect(screen.getByText('283.73 MB')).toBeInTheDocument()
+    expect(screen.getByText('42.0%')).toBeInTheDocument()
+    expect(screen.getByText('Merging', { exact: true })).toBeInTheDocument()
+    rerender(
+      row({
+        mediaProgress: makeMediaProgress({
+          download: { ...download, totalBytes: null },
+        }),
+      })
+    )
+    expect(screen.getAllByRole('gridcell')[2]).toHaveTextContent('—')
+    rerender(row({ status: TaskStatus.Completed }))
+    expect(screen.getAllByRole('gridcell')[2]).toHaveTextContent('—')
+    rerender(
+      row({
+        status: TaskStatus.Completed,
+        mediaProgress: { ...media, outputBytes: 280_000_000 },
+      })
+    )
+    expect(screen.getByText('280.00 MB')).toBeInTheDocument()
+  })
+
   it('shows media stages even with the status column hidden and exposes indeterminate progress', () => {
     const task = fake({
       kind: TaskKind.Hls,
@@ -79,6 +168,8 @@ describe('TaskRow', () => {
       />
     )
     expect(screen.getByText('Downloading 0.1%')).toBeInTheDocument()
+    const bar = () => screen.getByRole('progressbar')
+    expect(bar().querySelector('.bg-blue-500')).not.toBeNull()
     expect(screen.getByRole('progressbar')).toHaveAttribute(
       'aria-valuenow',
       '0.1'
@@ -108,7 +199,8 @@ describe('TaskRow', () => {
         columns={[{ id: 'progress', width: 160, visible: true }]}
       />
     )
-    expect(screen.getByText('Merging 42%')).toBeInTheDocument()
+    expect(screen.getByText('Merging 42.0%')).toBeInTheDocument()
+    expect(bar().querySelector('.bg-purple-500')).not.toBeNull()
     expect(screen.getByRole('progressbar')).toHaveAttribute(
       'aria-valuenow',
       '42'
@@ -118,16 +210,19 @@ describe('TaskRow', () => {
   it('keeps a slow unfinished tail below 100% until bytes finish', () => {
     const task = fake({ progress: 0.995, downloadSpeed: 102400 })
     const { rerender } = render(<TaskRow task={task} rowProps={rowProps} />)
-    expect(screen.getByText('99%')).toBeInTheDocument()
-    expect(screen.queryByText('100%')).not.toBeInTheDocument()
+    expect(screen.getByText('99.5%')).toBeInTheDocument()
+    expect(screen.queryByText('100.0%')).not.toBeInTheDocument()
     rerender(
       <TaskRow
         task={{ ...task, progress: 1, status: TaskStatus.Finalizing }}
         rowProps={rowProps}
       />
     )
-    expect(screen.getByText('100%')).toBeInTheDocument()
+    expect(screen.getByText('100.0%')).toBeInTheDocument()
     expect(screen.getByText('Finalizing')).toBeInTheDocument()
+    expect(
+      screen.getByRole('progressbar').querySelector('.bg-purple-500')
+    ).not.toBeNull()
     expect(screen.queryByText('100 KB/s')).not.toBeInTheDocument()
   })
 
@@ -137,18 +232,174 @@ describe('TaskRow', () => {
     expect(screen.getByText(/4\.70 GB/)).toBeInTheDocument()
   })
 
-  it('renders a dash for speeds when paused', () => {
+  it.each([
+    TaskStatus.Paused,
+    TaskStatus.Completed,
+    TaskStatus.Finalizing,
+    TaskStatus.Queued,
+    TaskStatus.MetadataReady,
+    TaskStatus.Error,
+    TaskStatus.Removed,
+  ])('leaves inactive metrics blank for %s despite stale values', (status) => {
     render(
       <TaskRow
-        task={fake({ status: TaskStatus.Paused, downloadSpeed: 0 })}
+        task={fake({ status, downloadSpeed: 100, uploadSpeed: 100 })}
         rowProps={rowProps}
+        columns={[
+          { id: 'down', width: 100, visible: true },
+          { id: 'up', width: 100, visible: true },
+          { id: 'eta', width: 100, visible: true },
+          { id: 'connections', width: 100, visible: true },
+        ]}
       />
     )
-    expect(screen.getAllByText('—').length).toBeGreaterThan(0)
+    expect(
+      screen
+        .getAllByRole('gridcell')
+        .slice(1)
+        .map((cell) => cell.textContent)
+    ).toEqual(['', '', '', ''])
+  })
+
+  it.each([null, 0, 8])(
+    'distinguishes an incomplete media count from %s connections',
+    (connections) => {
+      render(
+        <TaskRow
+          task={fake({
+            kind: TaskKind.Mux,
+            mediaProgress: makeMediaProgress(),
+            connections,
+          })}
+          rowProps={rowProps}
+          columns={[{ id: 'connections', width: 100, visible: true }]}
+        />
+      )
+      expect(screen.getAllByRole('gridcell')[1]).toHaveTextContent(
+        connections === null ? '–' : String(connections)
+      )
+    }
+  )
+
+  it.each([0, 7])(
+    'shows %i actual HTTP connections while downloading',
+    (connections) => {
+      render(
+        <TaskRow
+          task={fake({ connections })}
+          rowProps={rowProps}
+          columns={[{ id: 'connections', width: 100, visible: true }]}
+        />
+      )
+      expect(screen.getAllByRole('gridcell')[1]).toHaveTextContent(
+        String(connections)
+      )
+    }
+  )
+
+  it.each([TaskType.Bt, TaskType.Magnet])(
+    'shows live %s peers including zero and clears them when paused or completed',
+    (type) => {
+      const task = fake({ type, bt: makeDefaultBtExtension({ peers: 7 }) })
+      const { rerender } = render(
+        <TaskRow
+          task={task}
+          rowProps={rowProps}
+          columns={[{ id: 'connections', width: 100, visible: true }]}
+        />
+      )
+      const cell = screen.getAllByRole('gridcell')[1]
+      expect(cell).toHaveTextContent('7')
+
+      for (const [status, expected] of [
+        [TaskStatus.Downloading, '0'],
+        [TaskStatus.FetchingMetadata, '0'],
+        [TaskStatus.Seeding, '0'],
+        [TaskStatus.Paused, ''],
+        [TaskStatus.Completed, ''],
+      ] as const) {
+        rerender(
+          <TaskRow
+            task={{ ...task, status, bt: makeDefaultBtExtension() }}
+            rowProps={rowProps}
+            columns={[{ id: 'connections', width: 100, visible: true }]}
+          />
+        )
+        expect(cell.textContent).toBe(expected)
+      }
+    }
+  )
+
+  it('distinguishes zero speed, inapplicable upload and unknown ETA', () => {
+    render(
+      <TaskRow
+        task={fake({ downloadSpeed: 0, etaSeconds: 0 })}
+        rowProps={rowProps}
+        columns={[
+          { id: 'down', width: 100, visible: true },
+          { id: 'up', width: 100, visible: true },
+          { id: 'eta', width: 100, visible: true },
+        ]}
+      />
+    )
+    expect(
+      screen
+        .getAllByRole('gridcell')
+        .slice(1)
+        .map((cell) => cell.textContent)
+    ).toEqual(['0 B/s', '', '–'])
+    expect(screen.getByText('–')).toHaveClass('text-muted-foreground')
+  })
+
+  it('retains upload speed while seeding and clears download metrics', () => {
+    render(
+      <TaskRow
+        task={fake({
+          type: TaskType.Bt,
+          status: TaskStatus.Seeding,
+          uploadSpeed: 1000,
+        })}
+        rowProps={rowProps}
+        columns={[
+          { id: 'down', width: 100, visible: true },
+          { id: 'up', width: 100, visible: true },
+          { id: 'eta', width: 100, visible: true },
+        ]}
+      />
+    )
+    expect(
+      screen
+        .getAllByRole('gridcell')
+        .slice(1)
+        .map((cell) => cell.textContent)
+    ).toEqual(['', '1.0 KB/s', ''])
+  })
+
+  it('clears transfer metrics while media is being merged', () => {
+    render(
+      <TaskRow
+        task={fake({
+          kind: TaskKind.Hls,
+          mediaProgress: makeMediaProgress({ phase: 'muxing' }),
+        })}
+        rowProps={rowProps}
+        columns={[
+          { id: 'down', width: 100, visible: true },
+          { id: 'up', width: 100, visible: true },
+          { id: 'eta', width: 100, visible: true },
+        ]}
+      />
+    )
+    expect(
+      screen
+        .getAllByRole('gridcell')
+        .slice(1)
+        .map((cell) => cell.textContent)
+    ).toEqual(['', '', ''])
   })
 
   it.each([TaskStatus.Paused, TaskStatus.Completed, TaskStatus.Finalizing])(
-    'renders a dash for stale ETA when a memoized task becomes %s',
+    'clears stale ETA when a memoized task becomes %s',
     (status) => {
       const downloading = fake({
         status: TaskStatus.Downloading,
@@ -164,7 +415,7 @@ describe('TaskRow', () => {
         <TaskRow task={{ ...downloading, status }} rowProps={rowProps} />
       )
 
-      expect(getEtaCell(container)).toHaveTextContent('—')
+      expect(getEtaCell(container)).toHaveTextContent(/^$/)
     }
   )
 
@@ -173,12 +424,6 @@ describe('TaskRow', () => {
       <TaskRow task={fake()} rowProps={{ ...rowProps, selected: true }} />
     )
     expect(container.firstChild).toHaveAttribute('aria-selected', 'true')
-  })
-
-  it('uses the same minimum width as the scrollable column header', () => {
-    const { container } = render(<TaskRow task={fake()} rowProps={rowProps} />)
-
-    expect(container.firstChild).toHaveStyle({ minWidth: '1362px' })
   })
 
   it('renders localized creation and completion timestamps and refreshes on completion', () => {
@@ -259,7 +504,7 @@ describe('TaskRow', () => {
       />
     )
     expect(screen.getByText('Fetching')).toBeInTheDocument()
-    expect(screen.getByText('0%')).toBeInTheDocument()
+    expect(screen.getByText('0.0%')).toBeInTheDocument()
   })
 
   describe('Error status', () => {

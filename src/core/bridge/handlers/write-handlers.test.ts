@@ -92,6 +92,61 @@ function setup(over: Partial<WriteHandlerDeps> = {}) {
   return { d, deps }
 }
 
+describe('shell work admission', () => {
+  it('admits download/add before torrent parsing and drains the whole creation', async () => {
+    const admission = Promise.withResolvers<void>()
+    const parsing = Promise.withResolvers<number>()
+    let settled = false
+    const admitted = vi.fn()
+    const trackAsyncWork = async <T>(operation: () => Promise<T>) => {
+      admitted()
+      await admission.promise
+      const result = await operation()
+      settled = true
+      return result
+    }
+    const { d, deps } = setup({
+      trackAsyncWork,
+      parseTorrentFileCount: () => parsing.promise,
+    })
+    const pending = d.dispatch(
+      'download/add',
+      { kind: 'torrent', saveDir: '/dl', base64: 'Zm9v' },
+      cliCtx
+    )
+    expect(admitted).toHaveBeenCalledOnce()
+    expect(deps.createTask).not.toHaveBeenCalled()
+    admission.resolve()
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    parsing.resolve(1)
+    await pending
+    expect(settled).toBe(true)
+    expect(deps.createTask).toHaveBeenCalledOnce()
+  })
+
+  it.each(['task/pause', 'task/resume', 'task/remove'])(
+    'gates %s before mutation',
+    async (method) => {
+      const admission = Promise.withResolvers<void>()
+      const admitted = vi.fn()
+      const trackAsyncWork = async <T>(operation: () => Promise<T>) => {
+        admitted()
+        await admission.promise
+        return operation()
+      }
+      const { d, deps } = setup({ trackAsyncWork })
+      const pending = d.dispatch(method, { taskId: 'task-1' }, cliCtx)
+      expect(admitted).toHaveBeenCalledOnce()
+      expect(deps.pauseTask).not.toHaveBeenCalled()
+      expect(deps.resumeTask).not.toHaveBeenCalled()
+      expect(deps.removeTask).not.toHaveBeenCalled()
+      admission.resolve()
+      await expect(pending).resolves.toEqual({ ok: true })
+    }
+  )
+})
+
 describe('task/pause', () => {
   it('delegates once by public task id', async () => {
     const { d, deps } = setup()
@@ -244,6 +299,66 @@ describe('task/reveal', () => {
 })
 
 describe('download/add', () => {
+  it.each([
+    '../other',
+    'folder\\file',
+    '/other',
+    'C:relative',
+    'thing:stream',
+    'CON.txt',
+    ' .. ',
+    'file\0name',
+    'file\nname',
+    'file.txt ',
+    ' file.txt',
+    'invoice_\u202Egpj.exe',
+  ])(
+    'rejects unsafe URL and torrent names before parsing or creation: %j',
+    async (name) => {
+      const { d, deps } = setup()
+      for (const params of [
+        { kind: 'url', uris: ['https://example.com/file'], filename: name },
+        { kind: 'torrent', base64: 'Zm9v', displayName: name },
+      ]) {
+        await expect(
+          d.dispatch('download/add', { saveDir: '/dl', ...params }, cliCtx)
+        ).rejects.toMatchObject({ code: ErrorCodes.InvalidParams })
+      }
+      expect(deps.parseTorrentFileCount).not.toHaveBeenCalled()
+      expect(deps.createTask).not.toHaveBeenCalled()
+    }
+  )
+
+  it('rejects CRLF-injected headers before task creation', async () => {
+    const { d, deps } = setup()
+    await expect(
+      d.dispatch(
+        'download/add',
+        {
+          kind: 'url',
+          saveDir: '/dl',
+          uris: ['https://example.com/file'],
+          headers: [{ name: 'X-Tenant', value: 'acme\r\nX-Injected: pwned' }],
+        },
+        cliCtx
+      )
+    ).rejects.toMatchObject({ code: ErrorCodes.InvalidParams })
+    expect(deps.createTask).not.toHaveBeenCalled()
+  })
+
+  it('never infers owner privileges from a client id', async () => {
+    const { d, deps } = setup()
+    await d.dispatch(
+      'download/add',
+      { kind: 'magnet', saveDir: '/dl', uri: 'magnet:?xt=urn:btih:abc' },
+      cliCtx
+    )
+    expect(deps.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'bt' }),
+      'paired-cli'
+    )
+  })
+
   it('creates a url download and returns the created task snapshot', async () => {
     const { d, deps } = setup()
     const result = (await d.dispatch(

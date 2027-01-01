@@ -1,5 +1,6 @@
 import { i18n } from '@renderer/lib/i18n'
 import { settingsValidationError } from '@renderer/lib/settings-validation'
+import { ensureI18nLocale } from '@shared/i18n-resources'
 import {
   DEFAULT_APP_SETTINGS,
   DEFAULT_ENGINE_SETTINGS,
@@ -12,8 +13,10 @@ import {
   DEFAULT_GEOIP_SETTINGS,
   geoIpSettingsInputSchema,
 } from '@shared/schemas/geoip-settings'
+import { DEFAULT_SPEED_LIMIT_SETTINGS } from '@shared/schemas/speed-limit'
 import { describe, expect, it } from 'vitest'
 import type { z } from 'zod'
+import { downloadsFormSchema } from './downloads-form'
 import {
   advancedFormSchema,
   appearanceFormSchema,
@@ -24,6 +27,14 @@ import {
 } from './settings-form-schemas'
 
 const forms: Record<string, { schema: z.ZodType; values: object }> = {
+  downloads: {
+    schema: downloadsFormSchema,
+    values: {
+      app: { ...DEFAULT_APP_SETTINGS, defaultSaveDir: '/downloads' },
+      engine: DEFAULT_ENGINE_SETTINGS,
+      speedLimit: DEFAULT_SPEED_LIMIT_SETTINGS,
+    },
+  },
   general: {
     schema: generalFormSchema,
     values: { ...DEFAULT_APP_SETTINGS, defaultSaveDir: '/Downloads' },
@@ -44,6 +55,7 @@ const forms: Record<string, { schema: z.ZodType; values: object }> = {
       engine: DEFAULT_ENGINE_SETTINGS,
       app: DEFAULT_APP_SETTINGS,
       tracker: DEFAULT_TRACKER_SETTINGS,
+      geoip: DEFAULT_GEOIP_SETTINGS,
     },
   },
   integration: {
@@ -72,11 +84,11 @@ describe('Settings form schemas', () => {
   )
 
   it.each([
-    ['general', 'defaultSaveDir', '  '],
+    ['downloads', 'app.defaultSaveDir', '  '],
     ['general', 'notifyOnComplete', 'yes'],
     ['appearance', 'theme', 'unknown'],
     ['appearance', 'trayIconColor', 'white'],
-    ['appearance', 'runMode', 999],
+    ['general', 'runMode', 999],
     ['advanced', 'rpcPort', 65536],
     ['advanced', 'rpcPort', NaN],
     ['advanced', 'rpcPort', 1234.5],
@@ -160,7 +172,8 @@ describe('Settings form schemas', () => {
     ['en-US', 'Enter a whole number from 1024 to 65535.'],
     ['zh-CN', '请输入 1024–65535 之间的整数。'],
     ['zh-TW', '請輸入 1024–65535 之間的整數。'],
-  ])('explains numeric bounds in %s', (locale, message) => {
+  ] as const)('explains numeric bounds in %s', async (locale, message) => {
+    await ensureI18nLocale(i18n, locale)
     const result = advancedFormSchema.safeParse(
       { ...DEFAULT_ENGINE_SETTINGS, rpcPort: 1e100 },
       {

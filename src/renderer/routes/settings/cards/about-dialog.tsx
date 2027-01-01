@@ -13,12 +13,14 @@ import {
   ScrollAreaViewport,
   ScrollBar,
 } from '@renderer/components/ui/scroll-area'
+import { usePortableMode } from '@renderer/hooks/use-portable-mode'
 import { EXTERNAL_URLS } from '@shared/external-urls'
 import { useRef } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AppUpdateSection, shouldShowAppUpdate } from './app-update-section'
+import { AppUpdateSection } from './app-update-section'
 import { AutomaticUpdateSetting } from './automatic-update-setting'
 import type { SettingsCardDialogProps } from './card-types'
+import { useAppUpdate } from './use-app-update'
 
 const appIconUrl = `${import.meta.env.BASE_URL}app-icon.png`
 
@@ -47,9 +49,10 @@ export function AboutDialog({
   descKey,
 }: SettingsCardDialogProps) {
   const { t } = useTranslation()
+  const portable = usePortableMode()
   const heading = useRef<HTMLHeadingElement>(null)
   const metadata = __MOTRIX_APP_METADATA__
-  const showUpdates = shouldShowAppUpdate(__MOTRIX_TARGET__)
+  const update = useAppUpdate(open)
 
   return (
     <Dialog open={open} onOpenChange={(value) => !value && onClose()}>
@@ -86,9 +89,14 @@ export function AboutDialog({
                 </h2>
                 <p className="text-sm font-medium tabular-nums text-muted-foreground">
                   {t('settings.about.version', {
-                    version: metadata.version,
+                    version: update.state.currentVersion,
                   })}
                 </p>
+                {portable && (
+                  <span className="rounded-md bg-muted px-2 py-0.5 text-xs text-muted-foreground">
+                    {t('settings.portable.title')}
+                  </span>
+                )}
               </div>
               <p className="mt-1 max-w-md text-xs leading-[1.45] text-muted-foreground">
                 {t('settings.about.tagline')}
@@ -124,7 +132,7 @@ export function AboutDialog({
 
           <nav
             aria-label={t('settings.about.resources.title')}
-            className="-mb-1 -ml-2 mt-4 flex flex-wrap items-center gap-0.5 border-t border-border/60 pt-3"
+            className="-mb-1 -ms-2 mt-4 flex flex-wrap items-center gap-0.5 border-t border-border/60 pt-3"
           >
             <CompactLink
               href={EXTERNAL_URLS.motrix.home}
@@ -156,20 +164,14 @@ export function AboutDialog({
             className="min-h-0 flex-1 overscroll-contain"
           >
             <ScrollAreaContent style={{ minWidth: '100%' }}>
-              {showUpdates ? (
-                <AppUpdateSection />
-              ) : (
-                <p className="px-6 py-5 text-xs text-muted-foreground">
-                  {t('settings.about.webVersionNote')}
-                </p>
-              )}
+              <AppUpdateSection update={update} />
             </ScrollAreaContent>
           </ScrollAreaViewport>
           <ScrollBar />
         </ScrollArea>
 
         <DialogFooter className="shrink-0 flex-row items-center justify-between gap-4 border-t border-border/70 bg-background/85 px-6 py-3.5 backdrop-blur-xl sm:justify-between">
-          {showUpdates ? <AutomaticUpdateSetting /> : <span />}
+          {update.showControls ? <AutomaticUpdateSetting /> : <span />}
           <Button onClick={onClose} size="sm" className="min-w-20">
             {t('common.close')}
           </Button>

@@ -93,10 +93,6 @@ describe('migrate', () => {
 })
 
 describe('migration v3 → v4', () => {
-  it('targets the current settings version', () => {
-    expect(CURRENT_SETTINGS_VERSION).toBe(14)
-  })
-
   it('adds dhtListenPort defaulting to listenPort value', () => {
     const v3 = {
       version: 3,
@@ -131,6 +127,45 @@ describe('migration v3 → v4', () => {
     }
     const v4 = migrate(v3)
     expect((v4.nat as Record<string, unknown>).enabled).toBe(false)
+  })
+})
+
+describe('migration v13 → v14', () => {
+  it.each([
+    [6881, 6881, 21301, 26701],
+    [51413, 6881, 51413, 26701],
+    [6881, 51414, 21301, 51414],
+    [51413, 51414, 51413, 51414],
+    [21301, 26701, 21301, 26701],
+  ])(
+    'migrates BT %i / DHT %i without replacing other ports',
+    (bt, dht, nextBt, nextDht) => {
+      const input = {
+        version: 13,
+        engine: { listenPort: bt, dhtListenPort: dht, rpcPort: 16800 },
+        nat: { enabled: true },
+      }
+      const result = migrate(input)
+      expect(result).toEqual({
+        ...input,
+        version: CURRENT_SETTINGS_VERSION,
+        engine: { listenPort: nextBt, dhtListenPort: nextDht, rpcPort: 16800 },
+      })
+      expect(migrate(result)).toEqual(result)
+      expect(input.engine).toEqual({
+        listenPort: bt,
+        dhtListenPort: dht,
+        rpcPort: 16800,
+      })
+    }
+  )
+
+  it('preserves 6881 explicitly selected after the migration', () => {
+    const input = {
+      version: CURRENT_SETTINGS_VERSION,
+      engine: { listenPort: 6881, dhtListenPort: 6881 },
+    }
+    expect(migrate(input)).toEqual(input)
   })
 })
 
@@ -183,6 +218,8 @@ describe('migration v5 → v6 (media namespace)', () => {
     const out = migrate(v5)
     expect(out.version).toBe(CURRENT_SETTINGS_VERSION)
     expect(out.media).toEqual(DEFAULT_MEDIA_SETTINGS)
+    // Upgraded installs get yt-dlp disabled until the user opts in.
+    expect((out.media as { ytdlpEnabled: boolean }).ytdlpEnabled).toBe(false)
   })
 
   it('preserves user-provided media on migration', () => {
@@ -204,10 +241,6 @@ describe('migration v5 → v6 (media namespace)', () => {
 })
 
 describe('migration v6 → v7 (speedLimit namespace)', () => {
-  it('targets the current settings version', () => {
-    expect(CURRENT_SETTINGS_VERSION).toBe(14)
-  })
-
   it('v6→v7: maps a configured limit to base, turtle off', () => {
     const result = migrate({
       version: 6,
@@ -478,17 +511,16 @@ describe('migration v12 → v13 (anime direct source and blacklist)', () => {
     }
     const input = { version: 12, tracker }
     const result = migrate(input)
-    // v12 → v13 adds the anime direct/blacklist sources; the merged chain
-    // continues to v14 (autoparser) because this branch's migration was
-    // renumbered behind the trunk's v11–v13.
-    expect(result.version).toBe(CURRENT_SETTINGS_VERSION)
-    expect(result.tracker).toEqual({
-      ...tracker,
-      sources: [...tracker.sources, ANIME_TRACKER_DIRECT_SOURCE],
-      blacklistSources: [
-        ...tracker.blacklistSources,
-        ANIME_TRACKER_BLACKLIST_SOURCE,
-      ],
+    expect(result).toEqual({
+      version: CURRENT_SETTINGS_VERSION,
+      tracker: {
+        ...tracker,
+        sources: [...tracker.sources, ANIME_TRACKER_DIRECT_SOURCE],
+        blacklistSources: [
+          ...tracker.blacklistSources,
+          ANIME_TRACKER_BLACKLIST_SOURCE,
+        ],
+      },
     })
     expect(tracker.sources).toHaveLength(1)
     expect(tracker.blacklistSources).toHaveLength(1)

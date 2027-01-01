@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   addTaskFormSchema,
+  addTaskPrefillSchema,
   addTaskUrlParamsSchema,
   encodeUrlParams,
   formValuesToTaskCreateRequest,
@@ -10,6 +11,31 @@ import {
 } from './add-task'
 
 describe('addTaskFormSchema', () => {
+  it('carries migration option names through the draft without submitting them', () => {
+    const draft = addTaskPrefillSchema.parse({
+      tab: 'links',
+      urls: 'https://a.com/f.zip',
+      saveDir: '/downloads/new',
+      legacyRequestOptions: ['header', 'all-proxy'],
+    })
+    expect(draft).toHaveProperty('legacyRequestOptions', [
+      'header',
+      'all-proxy',
+    ])
+    const parsedDraft = addTaskFormSchema.parse(draft)
+    if (parsedDraft.tab === 'autoparser')
+      throw new Error('unexpected autoparser tab')
+    const request = formValuesToTaskCreateRequest(parsedDraft)
+    expect(request).not.toHaveProperty('legacyRequestOptions')
+    expect(request).toMatchObject({ headers: [], proxy: undefined })
+    expect(
+      addTaskPrefillSchema.safeParse({
+        ...draft,
+        legacyRequestOptions: ['header=Cookie: secret'],
+      }).success
+    ).toBe(false)
+  })
+
   it('accepts minimal links tab', () => {
     const result = addTaskFormSchema.safeParse({
       tab: 'links',
@@ -290,6 +316,35 @@ describe('formValuesToTaskCreateRequests', () => {
     ).toEqual(reqs[0])
   })
 
+  it('binds video extraction consent to the exact single HTTP page in this draft', () => {
+    const page = 'https://site.example/episode'
+    const form = {
+      tab: 'links' as const,
+      urls: page,
+      saveDir: '/d',
+      parseAsVideoUrl: page,
+    }
+    expect(formValuesToTaskCreateRequests(form)[0]).toMatchObject({
+      type: 'http',
+      uris: [page],
+      parseAsVideo: true,
+    })
+    for (const urls of [
+      'https://other.example/episode',
+      'https://other.example/file.zip',
+      `${page}\nhttps://other.example/episode`,
+      `${page}\nnot-a-valid-link`,
+    ]) {
+      const requests = formValuesToTaskCreateRequests({ ...form, urls })
+      expect(requests.length).toBeGreaterThan(0)
+      for (const request of requests)
+        expect(request).not.toHaveProperty('parseAsVideo')
+      expect(
+        formValuesToTaskCreateRequest({ ...form, urls })
+      ).not.toHaveProperty('parseAsVideo')
+    }
+  })
+
   it('creates one request per link line', () => {
     const reqs = formValuesToTaskCreateRequests({
       tab: 'links',
@@ -335,6 +390,26 @@ describe('formValuesToTaskCreateRequests', () => {
       filename: 'x.zip',
     })
     expect(single[0]).toMatchObject({ filename: 'x.zip' })
+  })
+
+  it('assigns the preview only to valid file links, skipping magnets and invalid rows', () => {
+    const form = {
+      tab: 'links' as const,
+      urls: ['https://a/1', 'bad', 'a'.repeat(40), 'ftp://b/2'].join('\n'),
+      saveDir: '/d',
+      filename: 'single.zip',
+      batchRenameEnabled: true,
+      batchRenameRule: '(03-).zip',
+    }
+    expect(() => formValuesToTaskCreateRequests(form, ['03.zip'])).toThrow()
+    const tasks = formValuesToTaskCreateRequests(form, ['03.zip', '02.zip'])
+    expect(tasks).toMatchObject([
+      { type: 'http', filename: '03.zip' },
+      { type: 'bt' },
+      { type: 'http', filename: '02.zip' },
+    ])
+    expect(tasks[1]).not.toHaveProperty('filename')
+    for (const task of tasks) expect(task).not.toHaveProperty('batchRenameRule')
   })
 
   it('wraps a torrent submission in a single request', () => {
@@ -396,6 +471,42 @@ describe('formValuesToTaskCreateRequest', () => {
       { type: 'http' }
     >
     expect(req.uris).toEqual(['https://a/b', 'https://c/d'])
+  })
+
+  it('drops blank draft headers, preserves explicitly empty values and rejects value-only rows', () => {
+    const input = {
+      tab: 'links' as const,
+      urls: 'https://example.com/a',
+      saveDir: '/d',
+      extraHeaders: [
+        { name: ' ', value: ' ' },
+        { name: ' X-Empty ', value: '' },
+        { name: 'Accept', value: ' application/json ' },
+      ],
+    }
+    const parsedInput = addTaskFormSchema.parse(input)
+    if (parsedInput.tab === 'autoparser')
+      throw new Error('unexpected autoparser tab')
+    const req = formValuesToTaskCreateRequest(parsedInput)
+    expect(req).toMatchObject({
+      headers: [
+        { name: 'X-Empty', value: '' },
+        { name: 'Accept', value: ' application/json ' },
+      ],
+    })
+    const invalid = addTaskFormSchema.safeParse({
+      ...input,
+      extraHeaders: [...input.extraHeaders, { name: ' ', value: 'present' }],
+    })
+    expect(invalid.success).toBe(false)
+    if (!invalid.success)
+      expect(invalid.error.issues[0].path).toEqual(['extraHeaders', 3, 'name'])
+    expect(
+      taskCreateRequestSchema.safeParse({
+        ...req,
+        headers: [{ name: '', value: '' }],
+      }).success
+    ).toBe(false)
   })
 
   it('builds headers from userAgent/referer/cookie/authorization', () => {

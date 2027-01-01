@@ -10,8 +10,15 @@ export interface WindowMaximizedChangedPayload {
 }
 
 export const Events = {
+  RendererIntent: 'event:rendererIntent',
+  RendererHealthProbe: 'event:rendererHealthProbe',
+  LegacyImportNavigationChanged: 'event:legacyImportNavigationChanged',
+  CompletionShutdownChanged: 'event:completionShutdownChanged',
+  MediaToolsChanged: 'event:mediaToolsChanged',
+  MediaSelectionChanged: 'event:mediaSelectionChanged',
   TaskUpdated: 'event:taskUpdated',
   TaskFilesUpdated: 'event:taskFilesUpdated',
+  BtStorageProgress: 'event:btStorageProgress',
   TaskActivityUpdated: 'event:taskActivityUpdated',
   TaskInspectorActivityUpdated: 'event:taskInspectorActivityUpdated',
   StatsUpdated: 'event:statsUpdated',
@@ -21,6 +28,7 @@ export const Events = {
   PluginError: 'event:pluginError',
   PluginTimeout: 'event:pluginTimeout',
   PluginStatusChanged: 'event:pluginStatusChanged',
+  PluginSecurityChanged: 'event:pluginSecurityChanged',
   PluginInstalled: 'event:pluginInstalled',
   PluginUninstalled: 'event:pluginUninstalled',
   PluginInstallConsentRequested: 'event:pluginInstallConsentRequested',
@@ -40,6 +48,12 @@ export const Events = {
   ReducedMotionChanged: 'event:reducedMotionChanged',
   // Payload: { liquidGlassEffect: boolean }.
   LiquidGlassChanged: 'event:liquidGlassChanged',
+  // Payload: { sidebarColor: SidebarColor }.
+  SidebarColorChanged: 'event:sidebarColorChanged',
+  DownloadsOpeningViewChanged: 'event:downloadsOpeningViewChanged',
+  StatsBarVisibilityChanged: 'event:statsBarVisibilityChanged',
+  // Payload: { color: string | null }, an RGB hex color from the desktop host.
+  SystemAccentColorChanged: 'event:systemAccentColorChanged',
   // Payload: { byteUnitSystem: ByteUnitPreference }.
   ByteUnitSystemChanged: 'event:byteUnitSystemChanged',
   LocaleChanged: 'event:localeChanged',
@@ -80,6 +94,8 @@ export const Events = {
   // GeoIP database lifecycle
   GeoIPUpdateProgress: 'event:geoipUpdateProgress',
   GeoIPStatusChanged: 'event:geoipStatusChanged',
+  YtdlpInstallStatusChanged: 'event:ytdlpInstallStatusChanged',
+  FfmpegInstallStatusChanged: 'event:ffmpegInstallStatusChanged',
   // Plugin config
   PluginConfigChanged: 'event:pluginConfigChanged',
   // Spec §I30 — optional-permission grants mutated; payload is `{pluginId}`.
@@ -114,6 +130,8 @@ export const Events = {
   // Payload: EngineCompatibilityWarningPayload. Internal shell signal; the
   // resulting durable NotificationAdded event is what reaches renderers.
   EngineCompatibilityWarning: 'event:engineCompatibilityWarning',
+  // A 0..1 fraction delivered only to the creator window that owns the operation.
+  CreateTorrentProgress: 'event:createTorrentProgress',
   RendererTaskMenuRequested: 'event:rendererTaskMenuRequested',
   ApplicationMenuChanged: 'event:applicationMenuChanged',
   // No payload; only the main window's current Downloads list handles this.

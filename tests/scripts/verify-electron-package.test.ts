@@ -2,9 +2,7 @@ import { createHash } from 'node:crypto'
 import {
   chmod,
   mkdir,
-  mkdtemp,
   readFile,
-  rm,
   stat,
   unlink,
   writeFile,
@@ -12,7 +10,9 @@ import {
 import os from 'node:os'
 import path from 'node:path'
 import { createPackageWithOptions } from '@electron/asar'
-import { afterEach, describe, expect, it } from 'vitest'
+import { nativeHeader as makeNativeHeader } from '@test-utils/package-fixtures'
+import { manageTempDirs } from '@test-utils/temp-dir'
+import { describe, expect, it } from 'vitest'
 import {
   normalizeArchiveEntry,
   verifyElectronPackage,
@@ -32,7 +32,7 @@ type Fixture = Target & {
   stage: Record<string, unknown>
 }
 
-const temporaryRoots: string[] = []
+const tempDirs = manageTempDirs('motrix-package-verify-')
 const LARGE_BUDGETS = {
   schemaVersion: 1,
   payloadBytes: 64 * 1024 * 1024,
@@ -57,40 +57,12 @@ const LEGAL = [
   'legal/sbom.spdx.json',
 ]
 
-afterEach(async () => {
-  await Promise.all(
-    temporaryRoots
-      .splice(0)
-      .map((root) => rm(root, { recursive: true, force: true }))
-  )
-})
-
 function hash(bytes: Buffer | string): string {
   return createHash('sha256').update(bytes).digest('hex')
 }
 
-function nativeHeader(target: Target): Buffer {
-  if (target.platform === 'linux') {
-    const header = Buffer.alloc(20)
-    header.set([0x7f, 0x45, 0x4c, 0x46])
-    header[4] = 2
-    header[5] = 1
-    header.writeUInt16LE(target.arch === 'arm64' ? 183 : 62, 18)
-    return header
-  }
-  if (target.platform === 'win32') {
-    const header = Buffer.alloc(72)
-    header.write('MZ')
-    header.writeUInt32LE(64, 0x3c)
-    header.set([0x50, 0x45, 0, 0], 64)
-    header.writeUInt16LE(target.arch === 'arm64' ? 0xaa64 : 0x8664, 68)
-    return header
-  }
-  const header = Buffer.alloc(8)
-  header.set([0xcf, 0xfa, 0xed, 0xfe])
-  header.writeUInt32LE(target.arch === 'arm64' ? 0x0100000c : 0x01000007, 4)
-  return header
-}
+const nativeHeader = (target: Target): Buffer =>
+  makeNativeHeader(target.platform, target.arch)
 
 async function write(
   root: string,
@@ -111,8 +83,7 @@ async function createFixture(
   target: Target = { platform: 'darwin', arch: 'arm64' },
   mutate?: (fixture: Fixture) => Promise<void>
 ): Promise<Fixture> {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'motrix-package-verify-'))
-  temporaryRoots.push(root)
+  const root = await tempDirs.create()
   const source = path.join(root, 'source')
   const appDir = path.join(
     root,
@@ -245,6 +216,21 @@ async function createFixture(
   await chmod(host, 0o755)
   await chmod(finalize, 0o755)
   await chmod(engine, 0o755)
+  if (target.platform === 'darwin') {
+    for (const relative of [
+      'Contents/MacOS/MotrixSafariRegistrar',
+      'Contents/Library/LaunchServices/MotrixSafariBootstrap',
+    ]) {
+      await chmod(await write(appDir, relative, executable), 0o755)
+    }
+    await write(
+      appDir,
+      'Contents/Library/LaunchAgents/app.motrix.safari.bootstrap.plist',
+      await readFile(
+        path.join(process.cwd(), 'build/app.motrix.safari.bootstrap.plist')
+      )
+    )
+  }
   for (const relativePath of LEGAL)
     await write(resources, relativePath, relativePath)
   await writeJson(
@@ -303,6 +289,17 @@ function failedCheck(report: Awaited<ReturnType<typeof verify>>, id: string) {
 }
 
 describe('post-package Electron verification', () => {
+  it.each([
+    'Contents/MacOS/MotrixSafariRegistrar',
+    'Contents/Library/LaunchServices/MotrixSafariBootstrap',
+    'Contents/Library/LaunchAgents/app.motrix.safari.bootstrap.plist',
+  ])('rejects missing or tampered Safari payload: %s', async (relative) => {
+    const fixture = await createFixture()
+    await writeFile(path.join(fixture.appDir, relative), 'untrusted')
+    const report = await verify(fixture)
+    expect(report.passed).toBe(false)
+  })
+
   it('normalizes Windows ASAR listings to portable archive paths', () => {
     expect(
       normalizeArchiveEntry(

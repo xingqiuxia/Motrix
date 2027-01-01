@@ -1,6 +1,8 @@
-import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
-import { stripHopByHopHeaders } from '@core/bridge-receiver/header-replay'
+import {
+  mediaRequestHeaders,
+  stripHopByHopHeaders,
+} from '@core/bridge-receiver/header-replay'
 import { ensureMediaExtension } from '@core/bridge-receiver/pipelines/media-final-name'
 import {
   type AdaptedMux,
@@ -13,8 +15,14 @@ import type {
   EngineAdapter,
 } from '@core/engine/engine-adapter'
 import { DIRECT_RESOURCE_METADATA_PROFILE } from '@core/engine/engine-adapter'
+import { ensureDirectory } from '@core/fs/ensure-directory'
+import {
+  isDownloadFilename,
+  sanitizeFinalizeFilename,
+} from '@core/fs/finalize-path'
 import { newEngineTaskId, newTaskId } from '@core/lib/ids'
 import { getLogger } from '@core/logger'
+import type { MediaResolver } from '@core/media/ytdlp/media-resolver'
 import type { HookAuditLog } from '@core/plugin/hooks/audit-log'
 import type { HookOrchestrator } from '@core/plugin/hooks/hook-orchestrator'
 import type { StagedMetadataOp } from '@core/plugin/hooks/staged-effects'
@@ -30,11 +38,14 @@ import {
 import type { SettingsManager } from '@core/settings/settings-manager'
 import { INCOMPLETE_SUFFIX } from '@shared/constants/incomplete'
 import { AppError, ErrorCode } from '@shared/errors'
+import { formatFileSelection } from '@shared/lib/file-selection-ranges'
+import { classifyMediaUrl } from '@shared/lib/media-url'
 import type {
   TaskCreateRequest,
   TaskCreateSuccessResult,
 } from '@shared/schemas/add-task'
 import { taskCreateRequestSchema } from '@shared/schemas/add-task'
+import { mediaSelectionPhase } from '@shared/types/media-selection-task'
 import type { BeforeCreateHttpContextDTO } from '@shared/types/plugin-hooks'
 import type {
   DownloadTask,
@@ -51,7 +62,10 @@ import {
   TaskType,
   TransitionPhase,
 } from '@shared/types/task'
-import { isTorrentLikeType } from '@shared/types/task-actions'
+import {
+  canManageBtStorage,
+  isTorrentLikeType,
+} from '@shared/types/task-actions'
 import type { TaskActivityRecorder } from '@shared/types/task-activity'
 import type Database from 'better-sqlite3'
 import {
@@ -63,6 +77,12 @@ import {
   TorrentDuplicateConflictError,
   withBtOutputAdmission,
 } from './bt-duplicate-policy'
+import { verifyBtFiles } from './bt-file-verifier'
+import {
+  btOutputPaths,
+  hasBtControlFile,
+  hasReservedTaskOutput,
+} from './bt-output-reservation'
 import {
   btStoragePayload,
   createBtDirectStoragePlan,
@@ -95,13 +115,13 @@ import {
 } from './create-collision-policy'
 import type { FinalNamePicker } from './final-name-picker'
 import { findPathOverrun } from './path-length'
-import { toTempPath } from './paths'
 import {
   admitDownloadSources,
   admitHttpSource,
   admitTaskCreateRequest,
   DownloadSourceError,
 } from './source-admission'
+import { admitTaskCookies } from './task-cookie-admission'
 import type { TaskManager } from './task-manager'
 import type { TorrentMetaStore } from './torrent-meta-store'
 
@@ -144,7 +164,8 @@ export interface CreateTaskDeps {
    */
   persistTaskWithPluginMetadata?: (
     task: DownloadTask,
-    operations: readonly StagedMetadataOp[]
+    operations: readonly StagedMetadataOp[],
+    beforeCommit?: () => void
   ) => Promise<void>
   /** @deprecated Retained for legacy composition; never used for Hook commit. */
   db?: Database.Database
@@ -164,6 +185,8 @@ export interface CreateTaskDeps {
    * and shell own that policy.
    */
   prepareSaveDir?: (requested: string) => Promise<string>
+  /** Delegated downloads recheck the authorized destination after async work. */
+  revalidateSaveDir?: (prepared: string) => Promise<void>
   /** Rejecting parent-row durability barrier, invoked before publication. */
   persistTask?: (task: DownloadTask) => Promise<void>
   /**
@@ -189,26 +212,21 @@ export interface CreateTaskDeps {
     operation: () => Promise<T>
   ) => Promise<T>
   /**
-   * Optional YouTube/bilibili pre-resolver. When present and the HTTP URL
-   * resolves to a mux pair (video + audio), the download is routed to the
-   * MuxPipeline instead of the normal HTTP engine path. Both deps must be
-   * present for the seam to fire; absence of either → unchanged HTTP path.
-   * Errors are owned by the factory (returns null → HTTP fallback).
+   * Optional media pre-resolver (installed site-resolver plugins, then the
+   * yt-dlp fallback). When present and the HTTP URL resolves to a mux pair
+   * (video + audio), the download is routed to the MuxPipeline instead of
+   * the normal HTTP engine path. A single-stream resolution instead rewrites
+   * the request URL and headers, and the unchanged HTTP path runs.
+   * A declined URL falls through to HTTP; an unavailable media result stops submission.
    * The optional cookieHeader arg is for bilibili HD (desktop Add-Task path
    * passes no cookies — only the extension submit path forwards them).
    */
-  resolveToMux?: (
-    url: string,
-    cookieHeader?: string
-  ) => Promise<{
-    videoUrl: string
-    audioUrl: string
-    container: 'mp4' | 'mkv'
-    headers?: Record<string, string>
-    title?: string
-  } | null>
-  /** Dispatch an AdaptedMux to the shared MuxPipeline. Must be paired with
-   *  resolveToMux — both present or both absent. */
+  resolveMedia?: MediaResolver
+  /** Only the local desktop CreateTask entry point accepts a manual page intent. */
+  allowManualPageExtraction?: boolean
+  /** Dispatch an AdaptedMux to the shared MuxPipeline. Paired with a mux
+   *  resolution; a mux result without it is surfaced as an engine error
+   *  rather than a doomed HTTP attempt. */
   dispatchMux?: (adapted: AdaptedMux) => Promise<{ taskId: string }>
   /** Re-adds a terminal BT task against its final layout with integrity
    *  checking. Shell command handlers inject the existing reAddTask action. */
@@ -223,9 +241,23 @@ export interface CreateTaskDeps {
   createCollisionGuard?: CreateCollisionGuard
   /** Best-effort notification when a create is skipped by the policy. */
   notifyCreateSkipped?: (info: TaskCreateSkippedInfo) => void
+  /** Called with content and destination admission already held. */
+  relocateExistingBt?: (
+    taskId: string,
+    directory: string,
+    name: string
+  ) => Promise<void>
 }
 
 export interface CreateTaskOptions {
+  /** Set only by the host selection queue when promoting a durable parent. */
+  selectionTaskId?: string
+  /** Internal paired-bridge reservation. Only the host can supply this callback. */
+  handoff?: {
+    taskId: string
+    gid: string
+    commit: (task: DownloadTask, request: CreateDownloadParams) => Promise<void>
+  }
   source?: TaskSource // default 'user'
   sourceMeta?: SourceMeta // default null
   /** Ephemeral credentials; kept out of persisted task records and plugins. */
@@ -316,6 +348,10 @@ async function createAdmittedTask(
 ): Promise<TaskCreateSuccessResult> {
   const parsed = taskCreateRequestSchema.safeParse(rawRequest)
   if (parsed.success && parsed.data.type === 'http') {
+    // Snapshot and clean credentials before any await or task side effect.
+    // Existing idempotent receipts are resolved before reaching this admission.
+    if (opts.cookies !== undefined)
+      opts = { ...opts, cookies: admitTaskCookies(deps.adapter, opts.cookies) }
     const policy = deps.directResourceProxyPolicy
     // Cold-start waiting happens before taking the proxy read lease. Once the
     // lease is held, a later disconnect must fail fast instead of waiting on
@@ -429,7 +465,18 @@ async function handleCreateTaskUnderAdmission(
     (deps.prepareSaveDir
       ? await deps.prepareSaveDir(requestedSaveDir)
       : requestedSaveDir)
-  const taskId = newTaskId()
+  const waiting = opts.selectionTaskId
+    ? deps.taskManager.getById(opts.selectionTaskId)
+    : undefined
+  if (
+    opts.selectionTaskId &&
+    (req.type !== 'http' ||
+      req.requestId !== opts.selectionTaskId ||
+      !waiting ||
+      mediaSelectionPhase(waiting) !== 'starting')
+  )
+    throw new Error('Media selection task no longer pending')
+  const taskId = waiting?.id ?? opts.handoff?.taskId ?? newTaskId()
 
   log.info(
     {
@@ -452,20 +499,17 @@ async function handleCreateTaskUnderAdmission(
   if (req.type === 'bt' && req.payload.kind === 'torrent-base64') {
     torrentBytes = req.torrentBytes ?? decodeBase64ToBytes(req.payload.base64)
     try {
-      parsedBtLayout = await parseBtFileLayout(torrentBytes)
+      parsedBtLayout = await parseBtFileLayout(torrentBytes, req.selectedFiles)
       torrentInfoName = parsedBtLayout.torrentRootName
       isPrivateFromTorrent = parsedBtLayout.isPrivate
     } catch (err) {
-      if (err instanceof UnsafeTorrentPathError) {
-        throw new AppError(
-          ErrorCode.TorrentParseFailed,
-          'Torrent contains an unsafe file path',
-          err
-        )
-      }
-      log.warn(
-        { err },
-        'failed to parse torrent paths; using engine paths inside the final directory'
+      if (err instanceof AppError) throw err
+      throw new AppError(
+        ErrorCode.TorrentParseFailed,
+        err instanceof UnsafeTorrentPathError
+          ? 'Torrent contains an unsafe file path'
+          : 'Invalid torrent metadata',
+        err
       )
     }
   }
@@ -478,12 +522,63 @@ async function handleCreateTaskUnderAdmission(
           ? extractMagnetInfoHash(req.payload.uri)
           : null))
 
+  const useExistingFiles =
+    req.type === 'bt' && req.duplicatePolicy === 'use-existing'
+  if (
+    useExistingFiles &&
+    req.type === 'bt' &&
+    parsedBtLayout &&
+    btInfoHash &&
+    deps.relocateExistingBt
+  ) {
+    const matching = deps.taskManager
+      .getAll()
+      .filter(
+        (task) =>
+          task.status !== TaskStatus.Removed &&
+          task.infoHash?.toLowerCase() === btInfoHash
+      )
+    const sameSelection = (values: readonly number[]) =>
+      [...new Set(values)].sort((a, b) => a - b).join(',')
+    const owner = matching.length === 1 ? matching[0] : undefined
+    if (
+      owner &&
+      canManageBtStorage(owner) &&
+      sameSelection(owner.bt?.selectedFiles ?? []) ===
+        sameSelection(req.selectedFiles)
+    ) {
+      await deps.relocateExistingBt(
+        owner.id,
+        effectiveSaveDir,
+        sanitizeFinalizeFilename(deriveDesiredName(req, torrentInfoName))
+      )
+      return {
+        outcome: 'rechecked',
+        taskId: owner.id,
+        gid:
+          deps.taskManager.getById(owner.id)?.engineTaskId ??
+          owner.engineTaskId,
+      }
+    }
+    if (matching.length > 0)
+      throw new TorrentDuplicateConflictError({
+        reason: 'active-info-hash',
+        infoHash: btInfoHash,
+        targetDir: effectiveSaveDir,
+        existingTaskId: matching[0].id,
+        existingTaskName: matching[0].name,
+        existingTaskStatus: matching[0].status,
+        canCreateCopy: false,
+      })
+  }
+
   if (req.type === 'bt' && btInfoHash) {
     const admission = inspectBtDuplicate(deps.taskManager.getAll(), {
       infoHash: btInfoHash,
       saveDir: effectiveSaveDir,
       selectedFiles: req.selectedFiles,
-      duplicatePolicy: req.duplicatePolicy,
+      duplicatePolicy:
+        req.duplicatePolicy === 'use-existing' ? 'reuse' : req.duplicatePolicy,
       excludeTaskId: req.existingTaskId,
     })
     if (admission.action === 'conflict') {
@@ -505,8 +600,37 @@ async function handleCreateTaskUnderAdmission(
   }
 
   // 1. Decide final on-disk name (handles collisions).
+  // 未解析元数据的磁力链接此时尚不知晓真实种子结构，不能提前以 infoHash/dn
+  // 占位或创建子目录，否则 aria2 会把文件写入 Downloads/<info_hash>/file (#2552)。
+  const isUnresolvedMagnet = req.type === 'bt' && req.payload.kind === 'magnet'
   const desiredName = deriveDesiredName(req, torrentInfoName)
-
+  if (req.type === 'bt' && !isUnresolvedMagnet) assertOutputName(desiredName)
+  const existingName = sanitizeFinalizeFilename(desiredName)
+  if (
+    req.type === 'bt' &&
+    !isUnresolvedMagnet &&
+    btInfoHash &&
+    req.duplicatePolicy === 'reuse' &&
+    deps.finalNamePicker.isTaken &&
+    (await deps.finalNamePicker.isTaken(
+      effectiveSaveDir,
+      desiredName,
+      parsedBtLayout?.multiFile === false
+    ))
+  ) {
+    throw existingFilesConflict(btInfoHash, effectiveSaveDir)
+  }
+  const reservedNames = reservedBtFinalNames(
+    deps.taskManager.getAll(),
+    effectiveSaveDir,
+    req.type === 'bt' ? req.existingTaskId : undefined
+  )
+  const pickHttpFinalName = (desired: string) => {
+    assertOutputName(desired)
+    return reservedNames.length > 0
+      ? deps.finalNamePicker.pick(effectiveSaveDir, desired, reservedNames)
+      : deps.finalNamePicker.pick(effectiveSaveDir, desired)
+  }
   // HTTP name resolution runs the destination-collision policy before the
   // pick: a taken name SKIPS the create (thrown as TaskCreateSkippedError,
   // converted to a `skipped` outcome by the IPC boundary) instead of being
@@ -534,44 +658,60 @@ async function handleCreateTaskUnderAdmission(
     }
     // Delegate to the reserved-name-aware pick so an HTTP create also avoids
     // names BT outputs are about to claim.
-    return pickHttpFinalName(name)
+    const picked = await pickHttpFinalName(name)
+    assertOutputName(picked)
+    return picked
   }
+  let finalName = isUnresolvedMagnet
+    ? ''
+    : useExistingFiles
+      ? existingName
+      : req.type === 'bt'
+        ? await deps.finalNamePicker.pick(
+            effectiveSaveDir,
+            desiredName,
+            reservedNames,
+            parsedBtLayout?.multiFile === false
+          )
+        : await resolveHttpFinalName(desiredName)
+  if (!isUnresolvedMagnet) assertOutputName(finalName)
 
-  if (
-    req.type === 'bt' &&
-    btInfoHash &&
-    req.duplicatePolicy === 'reuse' &&
-    deps.finalNamePicker.isTaken &&
-    (await deps.finalNamePicker.isTaken(
-      effectiveSaveDir,
-      desiredName,
-      parsedBtLayout?.multiFile === false
-    ))
-  ) {
-    throw existingFilesConflict(btInfoHash, effectiveSaveDir)
+  if (useExistingFiles) {
+    if (!torrentBytes || !parsedBtLayout || req.type !== 'bt')
+      throw new AppError(
+        ErrorCode.TorrentParseFailed,
+        'task.storage.errors.unavailable'
+      )
+    const output = path.join(effectiveSaveDir, existingName)
+    if (
+      hasReservedTaskOutput(
+        deps.taskManager.getAll(),
+        btOutputPaths(output, parsedBtLayout.multiFile)
+      ) ||
+      (!parsedBtLayout.multiFile && (await hasBtControlFile(output)))
+    )
+      throw new AppError(
+        ErrorCode.TorrentDuplicateConflict,
+        'task.storage.errors.conflict'
+      )
+    const verification = await verifyBtFiles({
+      metadata: torrentBytes,
+      payloadPath: output,
+      selectedFiles: req.selectedFiles,
+    })
+    if (!verification.complete)
+      throw new AppError(ErrorCode.TaskNotRetryable, 'task.storage.incomplete')
   }
-  const reservedNames = reservedBtFinalNames(
-    deps.taskManager.getAll(),
-    effectiveSaveDir,
-    req.type === 'bt' ? req.existingTaskId : undefined
-  )
-  const pickHttpFinalName = (desired: string) =>
-    reservedNames.length > 0
-      ? deps.finalNamePicker.pick(effectiveSaveDir, desired, reservedNames)
-      : deps.finalNamePicker.pick(effectiveSaveDir, desired)
-  let finalName =
-    req.type === 'bt'
-      ? await deps.finalNamePicker.pick(
-          effectiveSaveDir,
-          desiredName,
-          reservedNames,
-          parsedBtLayout?.multiFile === false
-        )
-      : await resolveHttpFinalName(desiredName)
 
   const taskType = deriveTaskType(req)
-  let finalPath = path.join(effectiveSaveDir, finalName)
-  let diskPath = isTorrentLikeType(taskType) ? finalPath : toTempPath(finalPath)
+  let finalPath = isUnresolvedMagnet
+    ? effectiveSaveDir
+    : path.join(effectiveSaveDir, finalName)
+  let diskPath = isUnresolvedMagnet
+    ? ''
+    : isTorrentLikeType(taskType)
+      ? finalPath
+      : `${finalPath}${INCOMPLETE_SUFFIX}`
   // Anchor "now" early so the hook DTO's requestedAt and the persisted
   // task row share a clock — they are written in the same SQLite
   // transaction when plugin metadata is staged.
@@ -597,6 +737,7 @@ async function handleCreateTaskUnderAdmission(
   const btStoragePlan = isTorrentLikeType(taskType)
     ? createBtDirectStoragePlan(finalPath, parsedBtLayout, torrentMetaPath)
     : null
+  if (useExistingFiles && btStoragePlan) btStoragePlan.layout.finalized = true
 
   // Fail before a single byte moves when a destination cannot be opened at
   // all. The engine opens Windows paths past MAX_PATH (agalwood/Motrix#2183),
@@ -620,13 +761,12 @@ async function handleCreateTaskUnderAdmission(
   }
 
   // Create the engine's directory before admission so aria2 can persist its
-  // torrent metadata. Multi-file BT uses its private metadata directory and
-  // maps every payload into the final output root. Single-file BT uses the
-  // destination parent; unresolved BT uses the final container. HTTP keeps
-  // its incomplete suffix inside the chosen save root.
+  // torrent metadata. Parsed BT maps payloads from its private metadata
+  // directory into their final locations; unresolved BT uses the final
+  // container. HTTP keeps its incomplete suffix inside the chosen save root.
   const ensureDir = btStoragePlan?.saveDir ?? effectiveSaveDir
   try {
-    await mkdir(ensureDir, { recursive: true })
+    await ensureDirectory(ensureDir)
   } catch (cause) {
     log.warn(
       { err: cause, ensureDir, taskType },
@@ -639,7 +779,29 @@ async function handleCreateTaskUnderAdmission(
   // incomplete suffix. BT uses its final output directory and no `out`;
   // parsed torrents additionally carry per-file output mappings. The adapter
   // is responsible for the aria2 wire shape.
+  const revalidateOutput = async () => {
+    await deps.revalidateSaveDir?.(effectiveSaveDir)
+    if (
+      !isUnresolvedMagnet &&
+      (!deps.finalNamePicker.isTaken ||
+        (await deps.finalNamePicker.isTaken(
+          effectiveSaveDir,
+          finalName,
+          parsedBtLayout?.multiFile === false
+        )))
+    ) {
+      throw new AppError(
+        ErrorCode.TaskCreateFailed,
+        'Download output is already occupied'
+      )
+    }
+  }
+  let recordPluginEngineDispatch:
+    | ((params: CreateDownloadParams) => void)
+    | undefined
   let pluginMetadataOps: readonly StagedMetadataOp[] = []
+  let assertPluginPolicyCurrent: (() => void) | undefined
+  let handoffRequest: CreateDownloadParams | undefined
   let dispatchEngine: (reservedGid: string) => Promise<string>
   let directReplay: DirectReplayRecipe | null = null
   let canonicalUris = deriveUris(req)
@@ -658,6 +820,7 @@ async function handleCreateTaskUnderAdmission(
         {
           method: 'createDownload',
           uriCount: params.uris.length,
+          uris: params.uris,
           gid: reservedGid,
           saveDir: params.saveDir,
           filename: params.filename,
@@ -665,6 +828,7 @@ async function handleCreateTaskUnderAdmission(
         },
         'dispatching to engine'
       )
+      recordPluginEngineDispatch?.(params)
       return deps.adapter.createDownload(params)
     }
 
@@ -710,6 +874,10 @@ async function handleCreateTaskUnderAdmission(
       extraEngineOptions: opts.extraEngineOptions,
     }
     let currentHttpDesiredName = desiredName
+    // A resolver-derived name takes precedence over a CDN URL or response name.
+    let mediaNameResolved = false
+    let resolvedMediaUrl: string | undefined
+    let hookHeaders = req.headers
     const pickHttpName = async (nextDesiredName: string): Promise<void> => {
       if (nextDesiredName === currentHttpDesiredName) return
       // Route through resolveHttpFinalName so a probe/hook-derived name gets
@@ -717,24 +885,105 @@ async function handleCreateTaskUnderAdmission(
       finalName = await resolveHttpFinalName(nextDesiredName)
       currentHttpDesiredName = nextDesiredName
       finalPath = path.join(effectiveSaveDir, finalName)
-      diskPath = toTempPath(finalPath)
+      diskPath = `${finalPath}${INCOMPLETE_SUFFIX}`
       params.filename = `${finalName}${INCOMPLETE_SUFFIX}`
     }
 
-    // 3.4. Mux pre-resolve seam (desktop Add-Task path).
-    // When both resolveToMux and dispatchMux are wired (bridge enabled +
-    // youtube/bilibili URL), call the resolver BEFORE beforeCreate fires.
-    // On a non-null mux pair, build an AdaptedMux reusing the already-computed
-    // taskId/saveDir/finalName, then delegate to MuxPipeline and return — the
-    // entire HTTP/beforeCreate/engine path is bypassed for this URL.
-    // On null (non-resolver URL, bridge disabled, plugin not enabled) → fall
-    // through to the unchanged HTTP path. No try/catch here: the factory owns
-    // error handling (returns null on failure).
-    if (deps.resolveToMux && deps.dispatchMux) {
-      const uri = params.uris[0]
-      if (uri) {
-        const muxResult = await deps.resolveToMux(uri)
-        if (muxResult) {
+    // Resolve desktop playback pages before the HTTP hooks. A direct media
+    // stream continues through those hooks; a mux pair goes to the coordinator.
+    // All mirrors must identify the same bytes. Resolving just the first
+    // would mix a media stream with the other, unmodified mirror URLs.
+    const uri = params.uris.length === 1 ? params.uris[0] : undefined
+    // Browser submissions already passed through the bridge’s origin-specific resolver.
+    if (uri && deps.resolveMedia && opts.source !== 'bridge') {
+      const kind = classifyMediaUrl(uri)
+      const forcePageExtraction =
+        kind === 'unknown' &&
+        deps.allowManualPageExtraction === true &&
+        req.parseAsVideo === true &&
+        (opts.source ?? 'user') === 'user'
+      if (kind === 'video-page' || forcePageExtraction) {
+        let taskProxy: string | undefined
+        if (req.proxy?.trim()) {
+          // aria2 speaks plain HTTP to task proxies, and yt-dlp cannot safely
+          // accept credentials on its command line or mirror aria2 bypass rules.
+          const endpoint = normalizeProxyUrl(req.proxy.trim())
+          if (
+            endpoint?.protocol !== 'http:' ||
+            endpoint.username ||
+            endpoint.password ||
+            !appliedProxySnapshot ||
+            appliedProxySnapshot.noProxy
+          ) {
+            throw new AppError(
+              ErrorCode.TaskCreateFailed,
+              'errors.task.create.mediaTaskProxyUnsupported'
+            )
+          }
+          taskProxy = endpoint.href
+        }
+        const resolution =
+          forcePageExtraction || taskProxy || req.mediaHeight
+            ? await deps.resolveMedia(uri, undefined, {
+                ...(forcePageExtraction ? { forcePageExtraction: true } : {}),
+                ...(req.mediaHeight ? { exactHeight: req.mediaHeight } : {}),
+                ...(taskProxy ? { taskProxy } : {}),
+              })
+            : await deps.resolveMedia(uri)
+        if (resolution?.kind === 'unavailable') {
+          throw new AppError(ErrorCode.TaskCreateFailed, resolution.message)
+        }
+        if (resolution?.kind === 'direct') {
+          // Single-stream media site: swap the page URL for the real stream
+          // URL and let the unchanged HTTP path download it. Resolved headers
+          // (Referer / User-Agent the CDN checks) go in first, so a header the
+          // user set explicitly still wins.
+          const resolvedUrl = admitHttpSource(resolution.url)
+          const resolvedHeaders = resolution.headers
+            ? stripHopByHopHeaders(resolution.headers)
+            : {}
+          log.info(
+            {
+              taskId,
+              streamHost: safeHost(resolvedUrl),
+              headerKeys: Object.keys(resolvedHeaders),
+            },
+            'direct media resolve result'
+          )
+          resolvedMediaUrl = resolvedUrl
+          params.uris = [resolvedUrl, ...params.uris.slice(1)]
+          params.headers = mediaRequestHeaders(
+            uri,
+            resolvedUrl,
+            params.headers ?? {},
+            resolvedHeaders
+          )
+          hookHeaders = Object.entries(params.headers).map(([name, value]) => ({
+            name,
+            value,
+          }))
+          if (
+            params.cookies &&
+            new URL(uri).origin !== new URL(resolvedUrl).origin
+          )
+            params.cookies = []
+          const directBase = resolution.filename ?? resolution.title
+          if (directBase && !req.filename?.trim()) {
+            const desired = sanitizeFilename(directBase).trim()
+            if (desired) {
+              await pickHttpName(desired)
+              mediaNameResolved = true
+            }
+          }
+        } else if (resolution?.kind === 'mux') {
+          const dispatchMux = deps.dispatchMux
+          if (!dispatchMux) {
+            throw new AppError(
+              ErrorCode.EngineFeatureUnavailable,
+              'mux media resolution requires the media pipeline (FFmpeg)'
+            )
+          }
+          const muxResult = resolution
           const sanitizedHeaders = muxResult.headers
             ? stripHopByHopHeaders(muxResult.headers)
             : {}
@@ -748,6 +997,7 @@ async function handleCreateTaskUnderAdmission(
               audioHost: safeHost(muxResult.audioUrl),
               sameUrl: muxResult.videoUrl === muxResult.audioUrl,
               container: muxResult.container,
+              ...(taskProxy ? { taskProxy } : {}),
               rawHeaderKeys: Object.keys(muxResult.headers ?? {}),
               hasReferer: 'Referer' in sanitizedHeaders,
               hasUserAgent: 'User-Agent' in sanitizedHeaders,
@@ -757,30 +1007,40 @@ async function handleCreateTaskUnderAdmission(
           // Prefer the resolver's human title over the URL-derived name (the
           // bvid BV1xxx is meaningless). Sanitize, append the container
           // extension, THEN dedup — the pick must run on the on-disk name.
-          const titleBase = muxResult.title
-            ? sanitizeFilename(muxResult.title).trim()
-            : ''
-          const muxFinalName = titleBase
-            ? await deps.finalNamePicker.pick(
-                effectiveSaveDir,
-                ensureMediaExtension(titleBase, muxResult.container)
-              )
-            : finalName
+          const titleBase = req.filename?.trim()
+            ? desiredName
+            : sanitizeFilename(muxResult.title ?? '').trim()
+          await pickHttpName(
+            ensureMediaExtension(
+              titleBase || desiredName,
+              muxResult.container,
+              true
+            )
+          )
           const adaptedMux: AdaptedMux = {
             kind: 'mux',
             taskId,
+            ...(waiting ? { createdAt: waiting.createdAt } : {}),
             saveDir: effectiveSaveDir,
-            finalName: muxFinalName,
+            finalName,
             videoUrl: admitHttpSource(muxResult.videoUrl),
             audioUrl: admitHttpSource(muxResult.audioUrl),
+            connections: clampedConnections,
+            videoBytes: muxResult.videoBytes,
+            audioBytes: muxResult.audioBytes,
             sanitizedHeaders,
             container: muxResult.container,
+            ...(taskProxy ? { taskProxy } : {}),
+            ...(muxResult.durationSec !== undefined
+              ? { durationSec: muxResult.durationSec }
+              : {}),
             // Desktop path: no extension session context; sourceMeta is null.
             // MediaTaskCoordinator accepts SourceMeta (= BridgeSourceMeta | null).
             sourceMeta: null,
             receipt: opts.receipt,
           }
-          const muxDispatchResult = await deps.dispatchMux(adaptedMux)
+          if (deps.revalidateSaveDir) await revalidateOutput()
+          const muxDispatchResult = await dispatchMux(adaptedMux)
           return {
             outcome: 'created',
             gid: muxDispatchResult.taskId,
@@ -817,7 +1077,7 @@ async function handleCreateTaskUnderAdmission(
         saveDir: effectiveSaveDir,
         filename: desiredName,
         connections: req.connections,
-        headers: req.headers.map((h) => ({ name: h.name, value: h.value })),
+        headers: hookHeaders,
         proxy: req.proxy,
         createdBy: 'user',
         requestedAt: now,
@@ -827,6 +1087,7 @@ async function handleCreateTaskUnderAdmission(
         {
           taskId,
           aborted: result.aborted === true,
+          rewrittenUris: result.aborted ? undefined : result.final.uris,
           rewrittenUriCount: result.aborted
             ? undefined
             : result.final.uris.length,
@@ -845,6 +1106,11 @@ async function handleCreateTaskUnderAdmission(
           ErrorCode.PluginRuntimeFault,
           `plugin chain aborted: ${result.reason}`
         )
+      }
+      recordPluginEngineDispatch = result.recordEngineDispatch
+      if (result.staged.hasPolicyChecks) {
+        assertPluginPolicyCurrent = () => result.staged.assertPolicyCurrent()
+        assertPluginPolicyCurrent()
       }
       // Apply merged outputs back to the create params. mergeChain is
       // well-defined for the slot keys we care about; absent keys keep
@@ -865,7 +1131,23 @@ async function handleCreateTaskUnderAdmission(
           result.final.headers.map((h) => [h.name, h.value])
         )
       }
-      if (result.final.proxy) {
+      if (resolvedMediaUrl) {
+        // A second origin change (or a cross-origin mirror) also invalidates
+        // headers authorized only for the first resolved stream.
+        const streamOrigin = new URL(resolvedMediaUrl).origin
+        const otherOrigin = params.uris.find(
+          (target) => new URL(target).origin !== streamOrigin
+        )
+        if (otherOrigin) {
+          params.headers = mediaRequestHeaders(
+            resolvedMediaUrl,
+            otherOrigin,
+            params.headers ?? {}
+          )
+          if (params.cookies) params.cookies = []
+        }
+      }
+      if (result.final.proxy && !(resolvedMediaUrl && req.proxy?.trim())) {
         params.proxy = result.final.proxy
       }
       // Always emit chain.commit on a successful chain — a chain that
@@ -880,6 +1162,7 @@ async function handleCreateTaskUnderAdmission(
         uriContributor: result.contributors.uris,
         finalHeaderCount: result.final.headers.length,
       })
+      assertPluginPolicyCurrent?.()
       pluginMetadataOps =
         typeof result.staged.allMetadataOps === 'function'
           ? result.staged.allMetadataOps()
@@ -911,16 +1194,19 @@ async function handleCreateTaskUnderAdmission(
 
     // The hook may replace the source URI. Rebase the non-explicit fallback
     // name onto that final URI before probing, so a failed/empty metadata
-    // response cannot resurrect the original request's basename.
-    if (!req.filename?.trim()) {
+    // response cannot resurrect the original request's basename. A name the
+    // media resolver already chose is explicit and must survive.
+    if (!req.filename?.trim() && !mediaNameResolved) {
       await pickHttpName(uriBasename(params.uris[0]) ?? 'download')
     }
 
+    assertPluginPolicyCurrent?.()
     // Probe only after mux has declined the URL and the plugin chain has
     // accepted and finalized its URI/header/proxy outputs. An aborted or
     // rewritten request must never probe the stale user-supplied target.
     // Manual names remain authoritative and skip filename discovery.
     if (
+      !opts.handoff &&
       !req.filename?.trim() &&
       params.uris.length === 1 &&
       metadataRequestProfile !== null &&
@@ -940,7 +1226,7 @@ async function handleCreateTaskUnderAdmission(
           const remoteName = resourceMetadata?.filename
             ? sanitizeRemoteFilename(resourceMetadata.filename)
             : null
-          if (remoteName) await pickHttpName(remoteName)
+          if (remoteName && !mediaNameResolved) await pickHttpName(remoteName)
         } catch {
           // Fetch/proxy errors may echo signed URLs or credentials. Keep the
           // optional fallback diagnostic limited to the non-secret host.
@@ -956,6 +1242,13 @@ async function handleCreateTaskUnderAdmission(
     // future retry can be reconstructed from TaskInstance. Paths and URIs are
     // already canonical fields on the instance; modifier VALUES remain
     // engine-call-only so credentials never enter motrix.db.
+    assertPluginPolicyCurrent?.()
+    if (
+      params.uris.length === 1 &&
+      (await deps.adapter.supportsDirectTaskRetry?.())
+    ) {
+      params.retainRequestContext = true
+    }
     directReplay = buildDirectReplayRecipe(
       params,
       ambientMetadataProfile === null
@@ -963,6 +1256,7 @@ async function handleCreateTaskUnderAdmission(
     if (
       directReplay.replayability === 'uri-only' &&
       metadataRequestProfile !== null &&
+      !opts.handoff &&
       deps.directResourceValidator &&
       params.uris.length === 1
     ) {
@@ -989,16 +1283,21 @@ async function handleCreateTaskUnderAdmission(
         )
       }
     }
+    assertPluginPolicyCurrent?.()
     canonicalUris = [...params.uris]
+    if (opts.handoff) handoffRequest = params
     dispatchEngine = dispatchCreateDownload(params)
   } else if (req.payload.kind === 'torrent-base64') {
     // Torrent bytes were decoded earlier for name/private extraction; they
     // are always present on the torrent-base64 path.
     const params: AddTorrentParams = {
       metadata: torrentBytes ?? decodeBase64ToBytes(req.payload.base64),
+      ...(useExistingFiles
+        ? { checkIntegrity: true, preserveExistingFiles: true }
+        : {}),
       saveDir: btStoragePlan?.saveDir ?? diskPath,
       // CREATE-PATH +1: req indices are 0-based; aria2 select-file is
-      // 1-based, and addTorrent serializes selectedFiles with a raw join.
+      // 1-based. The adapter compacts consecutive indices into ranges.
       selectedFiles: req.selectedFiles.map((i) => i + 1),
       outputFilePaths: btStoragePlan?.outputFilePaths,
       outputRoot: btStoragePlan?.outputRoot,
@@ -1015,12 +1314,13 @@ async function handleCreateTaskUnderAdmission(
       params.gid = reservedGid
       // Never log `params.metadata` itself: pino would expand the whole
       // torrent byte array into a multi-megabyte JSON line.
-      const { metadata, ...loggableParams } = params
+      const { metadata, selectedFiles, outputFilePaths } = params
       log.info(
         {
           method: 'addTorrent',
           metadataBytes: metadata.length,
-          params: loggableParams,
+          selectedFileCount: selectedFiles?.length,
+          mappedFileCount: outputFilePaths?.length,
         },
         'dispatching to engine'
       )
@@ -1032,9 +1332,10 @@ async function handleCreateTaskUnderAdmission(
     // dir=diskPath, no out) through createDownload + extraEngineOptions.
     const magnetEngineOpts: Record<string, string> = {}
     if (req.selectedFiles.length > 0) {
-      magnetEngineOpts['select-file'] = req.selectedFiles
-        .map((i) => i + 1)
-        .join(',')
+      magnetEngineOpts['select-file'] = formatFileSelection(
+        req.selectedFiles,
+        0
+      )
     }
     if (req.dlLimit !== undefined) {
       magnetEngineOpts['max-download-limit'] = String(req.dlLimit)
@@ -1047,12 +1348,12 @@ async function handleCreateTaskUnderAdmission(
     }
     const params: CreateDownloadParams = {
       uris: [req.payload.uri],
-      // dir = diskPath; NO filename → createDownload emits no `out`.
-      saveDir: diskPath,
+      // 直接使用用户选择的下载目录，避免为未解析磁力链接创建 Downloads/<info_hash>/ 子目录 (#2552)
+      saveDir: effectiveSaveDir,
       // Spread order: magnet opts first, then shell-supplied opts (which
       // merged LAST in the old code and could override). createDownload then
       // merges extraEngineOptions after `dir`, so the final aria2 map is
-      // { dir: diskPath, ...magnetEngineOpts, ...opts.extraEngineOptions } —
+      // { dir: effectiveSaveDir, ...magnetEngineOpts, ...opts.extraEngineOptions } —
       // explicit shell overrides keep their existing precedence.
       extraEngineOptions: {
         ...magnetEngineOpts,
@@ -1071,7 +1372,24 @@ async function handleCreateTaskUnderAdmission(
     await deps.waitForEngineReady()
   }
 
-  const gid = newEngineTaskId(deps.createEngineTaskId, 'createTask')
+  if (deps.revalidateSaveDir) {
+    try {
+      await revalidateOutput()
+    } catch (cause) {
+      // The engine has no owner yet. Discard only this attempt's metadata.
+      if (torrentMetaPath) {
+        try {
+          await deps.torrentMetaStore.remove(torrentMetaPath)
+        } catch {
+          log.warn({ taskId }, 'could not discard rejected torrent metadata')
+        }
+      }
+      throw cause
+    }
+  }
+
+  const gid =
+    opts.handoff?.gid ?? newEngineTaskId(deps.createEngineTaskId, 'createTask')
   // 5. Build a fully-populated durable owner before engine dispatch.
   const isBtLike = isTorrentLikeType(taskType)
   const taskKind: TaskKind = isBtLike ? TaskKind.Bt : TaskKind.Direct
@@ -1085,7 +1403,7 @@ async function handleCreateTaskUnderAdmission(
     phase,
     status: TaskStatus.Queued,
     progress: 0,
-    totalBytes: 0,
+    totalBytes: parsedBtLayout?.totalBytes ?? 0,
     downloadedBytes: 0,
     uploadedBytes: 0,
     diskPath,
@@ -1101,6 +1419,15 @@ async function handleCreateTaskUnderAdmission(
     updatedAt: now,
   }
 
+  // Keep user-selected names authoritative after a restart as well as on
+  // the initial download. Browser-suggested names still use the global template.
+  if (
+    req.type === 'http' &&
+    req.filename?.trim() &&
+    (opts.source ?? 'user') === 'user'
+  ) {
+    primaryInstance.payload.explicitFilename = true
+  }
   if (opts.receipt) {
     primaryInstance.payload = {
       ...primaryInstance.payload,
@@ -1108,28 +1435,36 @@ async function handleCreateTaskUnderAdmission(
     }
   }
 
+  const taskDisplayName = isUnresolvedMagnet ? desiredName : finalName
   const task: DownloadTask = makeDownloadTask({
     id: taskId,
     engineTaskId: gid,
-    name: finalName,
+    name: taskDisplayName,
     kind: taskKind,
     type: taskType,
     saveDir: effectiveSaveDir,
-    createdAt: now,
+    createdAt: waiting?.createdAt ?? now,
     updatedAt: now,
     uris: canonicalUris,
     dlLimit: req.type === 'bt' ? (req.dlLimit ?? 0) : 0,
     ulLimit: req.type === 'bt' ? (req.ulLimit ?? 0) : 0,
-    filename: finalName,
+    filename: taskDisplayName,
     diskPath,
     finalPath,
     finalName,
     torrentMetaPath,
     infoHash: btInfoHash,
+    ...(parsedBtLayout
+      ? {
+          totalBytes: parsedBtLayout.totalBytes ?? 0,
+          sizeWhenDone: parsedBtLayout.totalBytes ?? 0,
+          fileCount: parsedBtLayout.files.length,
+        }
+      : {}),
     // For BT/Magnet, seed bt.isPrivate at creation time so SessionManager.save()
     // persists is_private to db. Other bt fields are filled in by the next poll
-    // cycle via translateBtExtension; mergeTask preserves isPrivate via the
-    // saved.isPrivate injection wired in Task 4.
+    // cycle via translateBtExtension; mergeEngineTask preserves this metadata
+    // while merging live engine metrics.
     bt: isBtLike
       ? makeDefaultBtExtension({
           isPrivate: isPrivateFromTorrent,
@@ -1143,9 +1478,28 @@ async function handleCreateTaskUnderAdmission(
     instances: [primaryInstance],
   })
   const createReservedTask = async (): Promise<TaskCreateSuccessResult> => {
+    if (opts.handoff) {
+      if (
+        !handoffRequest ||
+        pluginMetadataOps.length ||
+        assertPluginPolicyCurrent
+      )
+        throw new Error('Unsupported handoff creation policy')
+      await opts.handoff.commit(task, { ...handoffRequest, gid })
+      return { outcome: 'created', taskId, gid }
+    }
     deps.taskManager.reserveEngineTaskId(gid)
 
     const persistParent = async (): Promise<void> => {
+      assertPluginPolicyCurrent?.()
+      if (assertPluginPolicyCurrent && deps.persistTaskWithPluginMetadata) {
+        await deps.persistTaskWithPluginMetadata(
+          task,
+          pluginMetadataOps,
+          assertPluginPolicyCurrent
+        )
+        return
+      }
       if (pluginMetadataOps.length > 0) {
         await deps.persistTaskWithPluginMetadata?.(task, pluginMetadataOps)
         return
@@ -1155,13 +1509,19 @@ async function handleCreateTaskUnderAdmission(
     const hasDurableIntent = Boolean(
       deps.persistTask ||
         deps.parentTaskCreated ||
-        (pluginMetadataOps.length > 0 && deps.persistTaskWithPluginMetadata)
+        ((pluginMetadataOps.length > 0 || assertPluginPolicyCurrent) &&
+          deps.persistTaskWithPluginMetadata)
     )
     const rollbackDurableIntent = async (): Promise<boolean> => {
       if (!hasDurableIntent) return true
-      if (!deps.rollbackTaskCreation) return false
+      if (!deps.rollbackTaskCreation && !waiting) return false
       try {
-        await deps.rollbackTaskCreation(task.id)
+        if (waiting && deps.persistTask) {
+          await deps.persistTask(waiting)
+          deps.taskManager.set(waiting.id, waiting)
+        } else if (deps.rollbackTaskCreation)
+          await deps.rollbackTaskCreation(task.id)
+        else return false
         return true
       } catch (rollbackError) {
         log.error(
@@ -1209,7 +1569,9 @@ async function handleCreateTaskUnderAdmission(
         deps.assertEngineReady?.()
         assertAppliedProxyCurrent?.()
       }
+      assertPluginPolicyCurrent?.()
       const actualGid = await dispatchEngine(gid)
+      assertPluginPolicyCurrent?.()
       if (actualGid.toLowerCase() !== gid.toLowerCase()) {
         throw new Error(
           `Engine returned gid ${actualGid} instead of reserved gid ${gid}`
@@ -1256,6 +1618,20 @@ async function handleCreateTaskUnderAdmission(
       // The engine outcome or durable rollback is uncertain. Promote the silent
       // candidate to an ordinary owner so every live GID has the same public
       // task identity and recovery can reconcile it after restart.
+      if (parsedBtLayout) {
+        task.status = TaskStatus.Error
+        primaryInstance.status = TaskStatus.Error
+        primaryInstance.payload.unconfirmedTorrentCreateGid = gid
+        task.errorMessage = cause instanceof Error ? cause.message : null
+        try {
+          await deps.persistTask?.(task)
+        } catch (error) {
+          log.warn(
+            { err: error, taskId },
+            'could not persist uncertain torrent creation'
+          )
+        }
+      }
       deps.taskManager.add(task)
       announceOwnedTask()
       throw cause
@@ -1289,6 +1665,11 @@ function deriveUris(req: TaskCreateRequest): string[] {
   if (req.type === 'http') return [...req.uris]
   if (req.payload.kind === 'magnet') return [req.payload.uri]
   return []
+}
+
+function assertOutputName(name: string): void {
+  if (!isDownloadFilename(name))
+    throw new AppError(ErrorCode.IpcInvalidPayload, 'Invalid download name')
 }
 
 function deriveDesiredName(

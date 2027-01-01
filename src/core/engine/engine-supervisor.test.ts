@@ -15,12 +15,16 @@ import {
   EngineState,
 } from '@shared/types/engine'
 import { NotificationKinds } from '@shared/types/notification'
+import { createMockSettingsManager as createBaseSettingsManager } from '@test-utils/core-mocks'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EventBus } from '../events/event-bus'
 import type { SettingsManager } from '../settings/settings-manager'
 import type { Aria2Adapter } from './aria2/aria2-adapter'
 import type { Aria2ConfigBuilder } from './aria2/aria2-config-builder'
-import type { Aria2ProcessManager } from './aria2/aria2-process-manager'
+import {
+  Aria2ProbeError,
+  type Aria2ProcessManager,
+} from './aria2/aria2-process-manager'
 import type { Aria2RpcClient } from './aria2/aria2-rpc-client'
 import type { Aria2TrustStore } from './aria2/aria2-trust-store'
 import { DIRECT_RESOURCE_METADATA_PROFILE } from './engine-adapter'
@@ -60,41 +64,31 @@ const FEATURE_REPORT: EngineFeatureReport = {
 }
 
 function createMockSettingsManager(): SettingsManager {
-  return {
-    getEngine: vi.fn(() => ({
-      rpcPort: 16800,
-      rpcSecret: 'test-secret',
-      dhtEnabled: true,
-      listenPort: 6881,
-      dhtListenPort: 6881,
-      performanceProfile: 'auto',
-      maxConcurrentDownloads: 5,
-      maxConnectionPerServer: 64,
-      split: 16,
-      minSplitSize: 4194304,
-      userAgent: 'Motrix/2.0',
-      sessionSaveInterval: 60,
-      fileAllocation: 'none',
-      diskCache: 33554432,
-      sqlite3Persistence: true,
-      sqlite3DbPath: '',
-      sqlite3HistoryLimit: -1,
-    })),
-    getApp: vi.fn(() => ({
-      defaultSaveDir: '/Users/test/Downloads',
-    })),
-    getProxy: vi.fn(() => ({
-      enabled: false,
-      protocol: 'http',
-      host: '',
-      port: 8080,
-      user: '',
-      password: '',
-      bypass: [],
-      scopes: { download: false, updateApp: false, updateTrackers: false },
-    })),
-    update: vi.fn().mockResolvedValue(undefined),
-  } as unknown as SettingsManager
+  return createBaseSettingsManager(
+    {
+      engine: {
+        rpcPort: 16800,
+        rpcSecret: 'test-secret',
+        dhtEnabled: true,
+        listenPort: 6881,
+        dhtListenPort: 6881,
+        performanceProfile: 'auto',
+        maxConcurrentDownloads: 5,
+        maxConnectionPerServer: 64,
+        split: 16,
+        minSplitSize: 4194304,
+        userAgent: 'Motrix/2.0',
+        sessionSaveInterval: 60,
+        fileAllocation: 'none',
+        diskCache: 33554432,
+        sqlite3Persistence: true,
+        sqlite3DbPath: '',
+        sqlite3HistoryLimit: -1,
+      },
+      app: { defaultSaveDir: '/Users/test/Downloads' },
+    },
+    { update: vi.fn().mockResolvedValue(undefined) }
+  )
 }
 
 function createMockProcessManager(): Aria2ProcessManager {
@@ -183,6 +177,12 @@ describe('EngineSupervisor', () => {
   let proxyBridge: ReturnType<typeof createMockProxyBridge>
   let supervisor: EngineSupervisor
 
+  // The stop path depends on the OS. A test that needs a fixed OS sets it itself.
+  const realPlatform = process.platform
+  const setHostPlatform = (value: NodeJS.Platform) => {
+    Object.defineProperty(process, 'platform', { value, configurable: true })
+  }
+
   beforeEach(() => {
     vi.useFakeTimers()
     probePreciseMock.mockReset()
@@ -219,6 +219,7 @@ describe('EngineSupervisor', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+    setHostPlatform(realPlatform)
     vi.restoreAllMocks()
   })
 
@@ -342,6 +343,30 @@ describe('EngineSupervisor', () => {
       expect(supervisor.getState()).toBe(EngineState.Ready)
     })
 
+    it('applies the latest queue limit saved during startup before publishing Ready', async () => {
+      const initial = { ...settings.getEngine(), maxConcurrentDownloads: 1 }
+      const updated = { ...initial, maxConcurrentDownloads: 10 }
+      vi.mocked(settings.getEngine).mockReturnValue(initial)
+      vi.mocked(rpcClient.connect).mockImplementation(async () => {
+        vi.mocked(settings.getEngine).mockReturnValue(updated)
+        await supervisor.applyEngineSettings(initial, updated)
+      })
+      const ready = vi.fn()
+      eventBus.on(Events.EngineRecovered, ready)
+      await supervisor.start('/usr/bin/aria2c')
+      expect(
+        vi.mocked(configBuilder.buildArgs).mock.calls[0][0]
+          .maxConcurrentDownloads
+      ).toBe(1)
+      expect(ready).toHaveBeenCalledOnce()
+      expect(rpcClient.changeGlobalOption).toHaveBeenCalledWith(
+        expect.objectContaining({ 'max-concurrent-downloads': '10' })
+      )
+      expect(
+        vi.mocked(rpcClient.changeGlobalOption).mock.invocationCallOrder.at(-1)
+      ).toBeLessThan(ready.mock.invocationCallOrder[0])
+    })
+
     it('repairs a proxy update persisted while the engine is Starting', async () => {
       const before = {
         enabled: true,
@@ -355,6 +380,7 @@ describe('EngineSupervisor', () => {
           download: true,
           updateApp: false,
           updateTrackers: false,
+          plugins: false,
         },
       }
       const after = { ...before, host: 'after.example' }
@@ -544,7 +570,10 @@ describe('EngineSupervisor', () => {
         ['--conf-path=/tmp/aria2.conf'],
         undefined
       )
-      expect(rpcClient.connect).toHaveBeenCalledWith(16800)
+      expect(rpcClient.connect).toHaveBeenCalledWith(16800, {
+        timeoutMs: 30_000,
+        signal: expect.any(AbortSignal),
+      })
     })
 
     it('passes the prepared trust environment only to the aria2 process', async () => {
@@ -855,6 +884,8 @@ describe('EngineSupervisor', () => {
     await supervisor.start('/usr/bin/aria2c')
     expect(recoverSessionMock).toHaveBeenCalledWith(
       '/tmp/aria2.db',
+      expect.any(Function),
+      undefined,
       expect.any(Function)
     )
     expect(recoverSessionMock.mock.invocationCallOrder.at(-1)).toBeLessThan(
@@ -883,6 +914,29 @@ describe('EngineSupervisor', () => {
     expect(supervisor.getLastError()).toBe('saved metadata unavailable')
   })
 
+  it('starts after durable per-task quarantine and passes the application recovery store', async () => {
+    const store = {
+      getContext: vi.fn(() => ({ metadataPaths: [], retired: false })),
+      quarantine: vi.fn().mockResolvedValue(undefined),
+    }
+    supervisor.setSessionRecoveryStore(store)
+    recoverSessionMock.mockResolvedValueOnce({
+      backupPath: '/backup/aria2.db',
+      repairedGids: [],
+      retiredMetadataGids: ['1111111111111111'],
+      quarantinedGids: ['2222222222222222'],
+    })
+    await supervisor.start('/usr/bin/aria2c')
+    expect(recoverSessionMock).toHaveBeenLastCalledWith(
+      '/tmp/aria2.db',
+      expect.any(Function),
+      store,
+      expect.any(Function)
+    )
+    expect(processManager.spawn).toHaveBeenCalledOnce()
+    expect(supervisor.getState()).toBe(EngineState.Ready)
+  })
+
   it('preserves only the GID conflict diagnostic when RPC fails', async () => {
     vi.mocked(rpcClient.connect).mockRejectedValueOnce(
       new Error('ECONNREFUSED')
@@ -900,12 +954,16 @@ describe('EngineSupervisor', () => {
   describe('start — probe failure', () => {
     it('transitions to Failed when probe rejects', async () => {
       vi.mocked(processManager.probe).mockRejectedValue(
-        new Error('Binary not found')
+        new Aria2ProbeError('ENOENT', 'Binary not found')
       )
 
       await supervisor.start('/bad/path')
 
       expect(supervisor.getState()).toBe(EngineState.Failed)
+      expect(supervisor.getStatus().failure).toMatchObject({
+        probeCode: 'ENOENT',
+        technicalMessage: 'Binary not found',
+      })
     })
   })
 
@@ -916,6 +974,103 @@ describe('EngineSupervisor', () => {
       await supervisor.start('/usr/bin/aria2c')
 
       expect(supervisor.getState()).toBe(EngineState.Failed)
+    })
+  })
+
+  describe('slow startup', () => {
+    it('lets a request submitted before startup follow the computed session deadline', async () => {
+      recoverSessionMock.mockImplementationOnce(
+        async (_path, _canRepair, _store, report) => {
+          report(5000)
+          return null
+        }
+      )
+      vi.mocked(rpcClient.connect).mockImplementationOnce(
+        async () => new Promise((resolve) => setTimeout(resolve, 95_000))
+      )
+      const waiting = supervisor.waitUntilReady()
+      const start = supervisor.start('/usr/bin/aria2c')
+      await vi.advanceTimersByTimeAsync(95_000)
+      await start
+      await expect(waiting).resolves.toBeUndefined()
+      expect(rpcClient.connect).toHaveBeenCalledWith(
+        16800,
+        expect.objectContaining({ timeoutMs: 130_000 })
+      )
+    })
+
+    it('aborts on early exit and waits for trailing SQLite diagnostics before retrying', async () => {
+      processManager.drainStartupOutput = vi.fn(async () => {
+        vi.mocked(processManager.getRecentStderr).mockReturnValue(
+          'SQLite error: database disk image is malformed'
+        )
+      })
+      vi.mocked(rpcClient.connect).mockImplementationOnce(
+        async (_port, options) => {
+          processManager.onExit?.(1, null)
+          options?.signal?.throwIfAborted()
+        }
+      )
+      await supervisor.start('/usr/bin/aria2c')
+      expect(configBuilder.quarantineSqliteDatabase).toHaveBeenCalledOnce()
+      expect(processManager.spawn).toHaveBeenCalledTimes(2)
+      expect(supervisor.getState()).toBe(EngineState.Ready)
+    })
+
+    it('observes exit before spawn returns and preserves the exit code', async () => {
+      vi.mocked(processManager.spawn).mockImplementationOnce(async () => {
+        vi.mocked(processManager.isRunning).mockReturnValue(false)
+        processManager.onExit?.(28, null)
+      })
+      await supervisor.start('/usr/bin/aria2c')
+      expect(rpcClient.connect).not.toHaveBeenCalled()
+      expect(supervisor.getLastError()).toContain('code 28')
+      expect(supervisor.getStatus().failure?.reason).toBe(
+        EngineFailureReason.SpawnFailed
+      )
+      await expect(supervisor.waitUntilReady()).rejects.toMatchObject({
+        code: ErrorCode.EngineTimeout,
+      })
+    })
+
+    it('discards a late preflight result after restart without spawning another child', async () => {
+      const probe = Promise.withResolvers<EngineFeatureReport>()
+      vi.mocked(processManager.probe).mockImplementationOnce(
+        () => probe.promise
+      )
+      const first = supervisor.start('/usr/bin/aria2c')
+      await supervisor.restart()
+      expect(supervisor.getState()).toBe(EngineState.Ready)
+      probe.resolve(FEATURE_REPORT)
+      await first
+      expect(processManager.spawn).toHaveBeenCalledOnce()
+      expect(rpcClient.connect).toHaveBeenCalledOnce()
+      expect(supervisor.getState()).toBe(EngineState.Ready)
+    })
+
+    it('cancels a pending connection during shutdown without reporting a crash', async () => {
+      const incident = vi.fn()
+      eventBus.on(Events.EngineFailureOccurred, incident)
+      vi.mocked(rpcClient.connect).mockImplementationOnce(
+        (_port, options) =>
+          new Promise((_resolve, reject) => {
+            options?.signal?.addEventListener('abort', () =>
+              reject(options.signal?.reason)
+            )
+          })
+      )
+      const boot = supervisor.start('/usr/bin/aria2c')
+      await vi.advanceTimersByTimeAsync(1)
+      expect(rpcClient.connect).toHaveBeenCalledOnce()
+      const waiting = expect(supervisor.waitUntilReady()).rejects.toMatchObject(
+        { code: ErrorCode.EngineTimeout }
+      )
+      await supervisor.stop()
+      await boot
+      await waiting
+      expect(incident).not.toHaveBeenCalled()
+      expect(supervisor.getState()).toBe(EngineState.Stopped)
+      expect(processManager.gracefulStop).toHaveBeenCalledOnce()
     })
   })
 
@@ -981,14 +1136,80 @@ describe('EngineSupervisor', () => {
   })
 
   describe('stop', () => {
-    it('on stop: SIGTERMs aria2 with 30s graceful timeout, no RPC chatter', async () => {
+    it('on stop (not Windows): SIGTERMs aria2 with 30s graceful timeout, no RPC chatter', async () => {
       await supervisor.start('/usr/bin/aria2c')
+      setHostPlatform('linux')
 
       await supervisor.stop()
-
       expect(rpcClient.saveSession).not.toHaveBeenCalled()
       expect(rpcClient.shutdown).not.toHaveBeenCalled()
       expect(processManager.gracefulStop).toHaveBeenCalledWith(30_000)
+      expect(supervisor.getState()).toBe(EngineState.Stopped)
+    })
+
+    it('requests RPC shutdown on Windows before disconnecting', async () => {
+      await supervisor.start('/usr/bin/aria2c')
+      setHostPlatform('win32')
+      vi.mocked(processManager.gracefulStop).mockImplementationOnce(
+        async (_timeout, requestShutdown) => {
+          await requestShutdown?.()
+        }
+      )
+
+      await supervisor.stop()
+
+      expect(rpcClient.shutdown).toHaveBeenCalledOnce()
+      expect(rpcClient.shutdown).toHaveBeenCalledBefore(
+        vi.mocked(rpcClient.disconnect)
+      )
+      expect(processManager.gracefulStop).toHaveBeenCalledWith(
+        30_000,
+        expect.any(Function)
+      )
+      expect(supervisor.getState()).toBe(EngineState.Stopped)
+    })
+
+    it('skips the Windows exit grace period when RPC is already disconnected', async () => {
+      await supervisor.start('/usr/bin/aria2c')
+      setHostPlatform('win32')
+      vi.mocked(rpcClient.isConnected).mockReturnValue(false)
+
+      await supervisor.stop()
+
+      expect(rpcClient.shutdown).not.toHaveBeenCalled()
+      expect(processManager.gracefulStop).toHaveBeenCalledWith(30_000)
+    })
+
+    it('shares an in-flight Windows stop and disconnects only after exit', async () => {
+      await supervisor.start('/usr/bin/aria2c')
+      setHostPlatform('win32')
+      const exit = Promise.withResolvers<void>()
+      vi.mocked(processManager.gracefulStop).mockReturnValue(exit.promise)
+
+      const first = supervisor.stop()
+      const second = supervisor.stop()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(processManager.gracefulStop).toHaveBeenCalledOnce()
+      expect(rpcClient.disconnect).not.toHaveBeenCalled()
+
+      exit.resolve()
+      await Promise.all([first, second])
+      expect(rpcClient.disconnect).toHaveBeenCalledOnce()
+      expect(supervisor.getState()).toBe(EngineState.Stopped)
+    })
+
+    it('does not respawn when app shutdown interrupts a manual restart', async () => {
+      await supervisor.start('/usr/bin/aria2c')
+      setHostPlatform('win32')
+      const exit = Promise.withResolvers<void>()
+      vi.mocked(processManager.gracefulStop).mockReturnValue(exit.promise)
+
+      const restarting = supervisor.restart()
+      supervisor.prepareForShutdown()
+      exit.resolve()
+      await restarting
+
+      expect(processManager.spawn).toHaveBeenCalledOnce()
       expect(supervisor.getState()).toBe(EngineState.Stopped)
     })
 
@@ -1011,6 +1232,7 @@ describe('EngineSupervisor', () => {
     })
 
     it('stops a tracked aria2 process even when state is Failed', async () => {
+      vi.mocked(rpcClient.isConnected).mockReturnValue(false)
       vi.mocked(processManager.probe).mockRejectedValue(
         new Error('Binary not found')
       )
@@ -1146,7 +1368,7 @@ describe('EngineSupervisor', () => {
       await supervisor.start('/usr/bin/aria2c')
       expect(supervisor.getState()).toBe(EngineState.Ready)
 
-      const stopSpy = vi.spyOn(supervisor, 'stop')
+      const stopSpy = vi.mocked(processManager.gracefulStop)
       const startSpy = vi.spyOn(supervisor, 'start')
 
       await supervisor.restart()
@@ -1180,7 +1402,7 @@ describe('EngineSupervisor', () => {
           await stopGate
         }
       )
-      const stopSpy = vi.spyOn(supervisor, 'stop')
+      const stopSpy = vi.mocked(processManager.gracefulStop)
       const startSpy = vi.spyOn(supervisor, 'start')
 
       const first = supervisor.restart()
@@ -1610,6 +1832,38 @@ describe('EngineSupervisor', () => {
   })
 
   describe('applyEngineSettings', () => {
+    it('does not replay an older settings snapshot over a newer queue limit', async () => {
+      await supervisor.start('/usr/bin/aria2c')
+      const previous = settings.getEngine()
+      const next = { ...previous, maxConcurrentDownloads: 10 }
+      vi.mocked(settings.getEngine).mockReturnValue(next)
+      await supervisor.applyEngineSettings(previous, next)
+      expect(rpcClient.changeGlobalOption).toHaveBeenCalledWith({
+        'max-concurrent-downloads': '10',
+      })
+      vi.mocked(rpcClient.changeGlobalOption).mockClear()
+      await supervisor.applyEngineSettings(previous, previous)
+      expect(rpcClient.changeGlobalOption).not.toHaveBeenCalled()
+    })
+
+    it('retries a failed limit change even when the saved setting is unchanged', async () => {
+      await supervisor.start('/usr/bin/aria2c')
+      const previous = settings.getEngine()
+      const next = { ...previous, maxConcurrentDownloads: 10 }
+      vi.mocked(settings.getEngine).mockReturnValue(next)
+      vi.mocked(rpcClient.changeGlobalOption).mockRejectedValueOnce(
+        new Error('RPC unavailable')
+      )
+      await expect(
+        supervisor.applyEngineSettings(previous, next)
+      ).rejects.toThrow('RPC unavailable')
+      vi.mocked(rpcClient.changeGlobalOption).mockClear()
+      await supervisor.applyEngineSettings(next, next)
+      expect(rpcClient.changeGlobalOption).toHaveBeenCalledExactlyOnceWith({
+        'max-concurrent-downloads': '10',
+      })
+    })
+
     it('never installs a global seeding timer during hot updates', async () => {
       await supervisor.start('/usr/bin/aria2c')
       vi.mocked(rpcClient.changeGlobalOption).mockClear()
@@ -1803,6 +2057,28 @@ describe('EngineSupervisor', () => {
   })
 
   describe('waitUntilReady', () => {
+    it('releases work waiting before startup when shutdown begins', async () => {
+      vi.mocked(processManager.isRunning).mockReturnValue(false)
+      const waiting = expect(supervisor.waitUntilReady()).rejects.toMatchObject(
+        {
+          code: ErrorCode.EngineTimeout,
+        }
+      )
+      supervisor.prepareForShutdown()
+      await waiting
+      expect(vi.getTimerCount()).toBe(0)
+      await supervisor.stop()
+    })
+
+    it('rejects new work during teardown even before the child exits', async () => {
+      await supervisor.start('/usr/bin/aria2c')
+      supervisor.prepareForShutdown()
+      await expect(supervisor.waitUntilReady()).rejects.toMatchObject({
+        code: ErrorCode.EngineTimeout,
+      })
+      await supervisor.stop()
+    })
+
     it('resolves immediately when the engine is already Ready', async () => {
       await supervisor.start('/usr/bin/aria2c') // drives Stopped → Starting → Ready
       expect(supervisor.getState()).toBe(EngineState.Ready)

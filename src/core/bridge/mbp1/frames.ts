@@ -32,7 +32,7 @@
 // Nothing here logs: `pairHello` carries a ticket and `credentialOffer`
 // carries key material (§11).
 
-import type { Browser } from '@shared/protocol/bridge'
+import { BrowserSchema } from '@shared/protocol/bridge'
 import { z } from 'zod'
 import { fromBase64Url } from './canonical'
 
@@ -90,7 +90,7 @@ const base64UrlBytes = (byteLength: number) =>
 
 const protocolVersionField = z.number().int().min(0).max(0xffff_ffff)
 
-const browserField: z.ZodType<Browser> = z.enum(['chromium', 'firefox'])
+const browserField = BrowserSchema
 
 /**
  * The `pairHello.nmTicket` wire shape (§9.2), used **only** to recover the
@@ -135,12 +135,15 @@ export const pairHelloFrameSchema = z
     browser: browserField,
     claimedExtensionId: asciiString(),
     clientInstallationId: asciiString(),
+    safariInstallationKey: base64UrlBytes(KEY_BYTES).optional(),
     nmTicket: z.unknown().optional(),
     ticketBindingKey: base64UrlBytes(KEY_BYTES).optional(),
   })
   .strict()
   .refine(
-    (f) => (f.nmTicket === undefined) === (f.ticketBindingKey === undefined),
+    (f) =>
+      (f.nmTicket === undefined) === (f.ticketBindingKey === undefined) &&
+      (f.safariInstallationKey === undefined || f.browser === 'safari'),
     {
       message:
         'ticketBindingKey is required if and only if nmTicket is present',
@@ -265,6 +268,14 @@ export type ReconnectChallengeFrame = z.infer<
 export const reconnectResponseFrameSchema = z
   .object({
     type: z.literal('reconnectResponse'),
+    safariResume: z
+      .object({
+        installationKey: base64UrlBytes(KEY_BYTES),
+        proof: base64UrlBytes(SIGNATURE_BYTES),
+        nmTicket: z.unknown().optional(),
+      })
+      .strict()
+      .optional(),
     credentialId: asciiString(),
     C: base64UrlBytes(NONCE_BYTES),
     mac: base64UrlBytes(MAC_BYTES),

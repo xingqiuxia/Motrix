@@ -8,15 +8,20 @@ import {
   admitDownloadSources,
   admitHttpSource,
 } from '@core/task/source-admission'
-import type { DownloadSubmitParams } from '@motrix/mdxp'
+import {
+  type DownloadSubmitParams,
+  ErrorCodes,
+  makeMdxpError,
+} from '@motrix/mdxp'
 import { type Browser, makeSessionKey } from '@shared/protocol/bridge'
 import type { BridgeSourceMeta, SourceMeta } from '@shared/types/task'
-import { stripHopByHopHeaders } from './header-replay'
+import { hasUnsafeReplayHeaders, stripHopByHopHeaders } from './header-replay'
 import { ensureMediaExtension } from './pipelines/media-final-name'
 
 export interface AdapterDeps {
   /** Read the current receiver-side default directory for each submission. */
   getDefaultSaveDir: () => string
+  resolveSaveDir?: (selected: string) => Promise<string>
   /** FinalNamePicker shim — wraps existing picker so tests can stub. */
   pickName: (saveDir: string, desired: string) => Promise<string>
   /** newTaskId injection — defaults to a uuid mint in production wiring. */
@@ -62,6 +67,8 @@ export interface AdaptedDash extends Omit<AdaptedHls, 'kind' | 'container'> {
 }
 
 export interface AdaptedMux {
+  createdAt?: number
+  taskProxy?: string
   receipt?: CreateRequestReceipt
   kind: 'mux'
   taskId: string
@@ -69,6 +76,9 @@ export interface AdaptedMux {
   finalName: string
   videoUrl: string
   audioUrl: string
+  connections?: number
+  videoBytes?: number
+  audioBytes?: number
   sanitizedHeaders: Record<string, string>
   container: 'mp4' | 'mkv'
   /** BridgeSourceMeta for bridge-originated mux tasks; null for desktop
@@ -78,6 +88,8 @@ export interface AdaptedMux {
 }
 
 export interface AdaptInput {
+  /** Authenticated routing key supplied by the transport, never the request. */
+  sessionKey?: string
   extensionId: string
   browser: Browser
 }
@@ -124,7 +136,17 @@ export class SubmitDownloadAdapter {
 
     const { selection, source, meta } = params
     // Keep name selection and every async pipeline step in the same directory.
-    const saveDir = this.deps.getDefaultSaveDir()
+    let saveDir: string
+    if (params.saveDir === undefined) saveDir = this.deps.getDefaultSaveDir()
+    else {
+      if (!this.deps.resolveSaveDir) {
+        throw makeMdxpError(
+          ErrorCodes.CapabilityNotSupported,
+          'Directory selection is unsupported'
+        )
+      }
+      saveDir = await this.deps.resolveSaveDir(params.saveDir)
+    }
 
     if (selection.kind === 'magnet') {
       return {
@@ -147,6 +169,9 @@ export class SubmitDownloadAdapter {
           selection.container
         )
       )
+      if (hasUnsafeReplayHeaders(selection.primary.headers)) {
+        throw makeMdxpError(ErrorCodes.InvalidParams, 'Invalid HTTP header')
+      }
       const sanitizedHeaders = stripHopByHopHeaders(selection.primary.headers)
       const base = {
         taskId,
@@ -181,6 +206,12 @@ export class SubmitDownloadAdapter {
           selection.container
         )
       )
+      if (
+        hasUnsafeReplayHeaders(selection.video.headers) ||
+        hasUnsafeReplayHeaders(selection.audio.headers)
+      ) {
+        throw makeMdxpError(ErrorCodes.InvalidParams, 'Invalid HTTP header')
+      }
       return {
         kind: 'mux',
         taskId,
@@ -225,7 +256,7 @@ export class SubmitDownloadAdapter {
         httpOnly: cookie.httpOnly,
         ...(cookie.expiresAt === undefined
           ? {}
-          : { expiresAt: Math.max(0, Math.floor(cookie.expiresAt)) }),
+          : { expiresAt: Math.floor(cookie.expiresAt) }),
       })),
       sourceMeta: this.makeSourceMeta('direct', input, source, meta),
       pageUrl: source.pageUrl,
@@ -238,7 +269,8 @@ export class SubmitDownloadAdapter {
     source: DownloadSubmitParams['source'],
     meta: DownloadSubmitParams['meta']
   ): BridgeSourceMeta {
-    const sessionKey = makeSessionKey(input.browser, input.extensionId)
+    const sessionKey =
+      input.sessionKey ?? makeSessionKey(input.browser, input.extensionId)
     return {
       kind,
       extensionId: input.extensionId,

@@ -7,6 +7,7 @@
 // when MOTRIX_TEST_FFMPEG is set.
 
 import { describe, expect, it } from 'vitest'
+import { FfmpegCapabilityHost } from './ffmpeg'
 import {
   detectFromCandidates,
   detectInOrder,
@@ -73,6 +74,46 @@ function makeProbe(map: Record<string, FfmpegDetection>) {
 }
 
 describe('detectInOrder', () => {
+  it.each(['', '/custom/ffmpeg'])(
+    'reports the resolved managed path even when manual preference is %s',
+    async (manualPath) => {
+      const binaryPath =
+        '/data/binaries/ffmpeg-verified/releases/hash-darwin-arm64/ffmpeg'
+      const result = await detectInOrder(
+        {
+          manualPath,
+          userDataBinariesDir: '/data/binaries',
+          platform: 'darwin',
+          envPath: null,
+        },
+        makeProbe({
+          '/custom/ffmpeg': {
+            available: true,
+            binaryPath: '/custom/ffmpeg',
+            version: '9.0.1',
+          },
+          '/data/binaries/ffmpeg': {
+            available: true,
+            binaryPath,
+            version: '9.0.2',
+          },
+          ffmpeg: {
+            available: true,
+            binaryPath: '/opt/bin/ffmpeg',
+            version: '8.1.0',
+          },
+        })
+      )
+      expect(result.candidates[1]).toMatchObject({
+        kind: 'userData',
+        path: binaryPath,
+        state: manualPath ? 'available' : 'active',
+      })
+      expect(result.candidates[3].path).toBe('/opt/bin/ffmpeg')
+      expect(result.active?.path).toBe(manualPath || binaryPath)
+    }
+  )
+
   it('manual path wins when present and probes succeed', async () => {
     const probe = makeProbe({
       '/u/bin/ffmpeg': {
@@ -229,6 +270,44 @@ describe('detectInOrder', () => {
       state: 'untrusted',
     })
   })
+
+  it.each(['manual', 'path', 'none'])(
+    'keeps checking other candidates after unavailable verification, with %s fallback',
+    async (source) => {
+      const results: Record<string, FfmpegDetection> = {
+        '/data/binaries/ffmpeg': {
+          available: false,
+          binaryPath: '/data/binaries/ffmpeg',
+          failureReason: 'verification_unavailable',
+        },
+      }
+      if (source !== 'none')
+        results[source === 'manual' ? '/custom/ffmpeg' : 'ffmpeg'] = {
+          available: true,
+          binaryPath: '/custom/ffmpeg',
+          version: '9.0.2',
+        }
+      const host = new FfmpegCapabilityHost({ detect: { available: false } })
+      const report = await host.refreshDetection(() =>
+        detectInOrder(
+          {
+            manualPath: source === 'manual' ? '/custom/ffmpeg' : '',
+            userDataBinariesDir: '/data/binaries',
+            platform: 'darwin',
+            envPath: null,
+          },
+          makeProbe(results)
+        )
+      )
+      expect(report.candidates[1]).toMatchObject({
+        state: 'verification_unavailable',
+      })
+      expect(host.available).toBe(source !== 'none')
+      expect(report.active).toEqual(
+        source === 'none' ? null : { path: '/custom/ffmpeg', version: '9.0.2' }
+      )
+    }
+  )
 
   it('derives the Windows userData candidate from the supplied platform', async () => {
     const probe = makeProbe({})

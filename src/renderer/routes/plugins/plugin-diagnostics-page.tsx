@@ -1,4 +1,3 @@
-import '@xyflow/react/dist/style.css'
 import { PanelShell } from '@renderer/components/desktop-kit/panel/panel-shell'
 import { Button } from '@renderer/components/ui/button'
 import type { AriaLabelConfig, ColorMode } from '@xyflow/react'
@@ -163,10 +162,10 @@ export function PluginDiagnosticsPage() {
     setQuery(nextQuery)
     setSelection(null)
   }
-  const graphColorMode: ColorMode =
+  const graphColorMode: ColorMode | undefined =
     resolvedTheme === 'dark' || resolvedTheme === 'light'
       ? resolvedTheme
-      : 'system'
+      : undefined
 
   const locale = i18n.resolvedLanguage || i18n.language
   const localizedStrings = useMemo(() => {
@@ -246,9 +245,9 @@ export function PluginDiagnosticsPage() {
       down: t(`${KEY_ROOT}.aria.directions.down`),
     }
     const ariaLabelConfig: AriaLabelConfig = {
-      'node.a11yDescription.default': t(`${KEY_ROOT}.aria.nodeDescription`),
+      'node.a11yDescription.default': `${t(`${KEY_ROOT}.aria.nodeDescription`)} ${t(`${KEY_ROOT}.aria.nodeKeyboardInstruction`)}`,
       'node.a11yDescription.keyboardDisabled': t(
-        `${KEY_ROOT}.aria.nodeKeyboardInstruction`
+        `${KEY_ROOT}.aria.nodeDescription`
       ),
       'node.a11yDescription.ariaLiveMessage': ({ direction, x, y }) =>
         t(`${KEY_ROOT}.aria.nodeMoved`, {

@@ -2,9 +2,12 @@ import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { TaskActivityService, TaskActivityStore } from '@core/activity'
+import { createPairedDownloadPolicy } from '@core/bridge/agent-download'
+import { createDownloadDirectories } from '@core/bridge-receiver/download-directories'
 import { Aria2SegmentClient } from '@core/download/aria2-segment-client'
 import { Aria2Adapter } from '@core/engine/aria2/aria2-adapter'
 import { Aria2ConfigBuilder } from '@core/engine/aria2/aria2-config-builder'
+import { dnsNetworkSignature } from '@core/engine/aria2/aria2-network-dns'
 import { Aria2ProcessManager } from '@core/engine/aria2/aria2-process-manager'
 import { Aria2RpcClient } from '@core/engine/aria2/aria2-rpc-client'
 import { Aria2TrustStore } from '@core/engine/aria2/aria2-trust-store'
@@ -12,21 +15,25 @@ import { CompletedTaskStartupGuard } from '@core/engine/aria2/completed-task-sta
 import type { DnsFallbackConsumer } from '@core/engine/aria2/dns-fallback'
 import { createDnsFallbackConsumer } from '@core/engine/aria2/dns-fallback'
 import { JsonRpcProtocol } from '@core/engine/aria2/json-rpc-protocol'
-import {
-  PollingScheduler,
-  type PollingTaskUpdateSource,
-} from '@core/engine/aria2/polling-scheduler'
-import { translateRawToTask } from '@core/engine/aria2/translate'
-import type { Aria2RawStatus } from '@core/engine/aria2/types'
+import { PollingScheduler } from '@core/engine/aria2/polling-scheduler'
 import { WebSocketTransport } from '@core/engine/aria2/web-socket-transport'
-import {
-  ENGINE_READY_TIMEOUT_MS,
-  EngineSupervisor,
-} from '@core/engine/engine-supervisor'
+import { EngineSupervisor } from '@core/engine/engine-supervisor'
 import { EventBus } from '@core/events/event-bus'
 import { locateFfmpeg } from '@core/ffmpeg/ffmpeg-locator'
+import {
+  canonicalizeFinalizeCommitRequest,
+  canonicalizeSaveDir,
+} from '@core/fs/canonicalize-save-dir'
 import { pathExists } from '@core/fs/path-exists'
 import { GeoIPManager } from '@core/geoip/geo-ip-manager'
+import {
+  bindEngineCompletionAndPolling,
+  createCoreRecoveryService,
+  createFinalizeDepsFactory,
+  registerCoreRuntimeSubscribers,
+} from '@core/host/runtime/engine-wiring'
+import { createPolledTasksHandler } from '@core/host/runtime/polled-tasks-reconciler'
+import { dispatchSettingsChangedEvents } from '@core/host/runtime/settings-change-dispatcher'
 import { LocaleCoordinator } from '@core/i18n/locale-coordinator'
 import {
   createTaskInspectorActivityQuery,
@@ -35,12 +42,23 @@ import {
   TaskInspectorActivityStore,
   taskInspectorActivityEnvironment,
 } from '@core/inspector-activity'
+import { LegacyBtActivationService } from '@core/legacy-import/bt-activation-service'
+import { LegacyHttpActivationService } from '@core/legacy-import/http-activation-service'
+import { LegacyImportService } from '@core/legacy-import/import-service'
+import {
+  getLegacyQuarantinedGids,
+  hasLegacyImport,
+} from '@core/legacy-import/legacy-task-policy'
 import { newTaskId } from '@core/lib/ids'
 import { getLogger } from '@core/logger'
-import { registerEngineCompatibilitySubscriber } from '@core/notifications/engine-compatibility-subscriber'
-import { registerEngineFailureSubscriber } from '@core/notifications/engine-failure-subscriber'
+import { MediaSelectionQueue } from '@core/media/media-selection-queue'
+import { MediaSelectionRecords } from '@core/media/media-selection-records'
+import {
+  createPageTransfers,
+  type PageTransfers,
+} from '@core/media/page-transfers'
+import type { MediaResolver } from '@core/media/ytdlp/media-resolver'
 import { NotificationCenter } from '@core/notifications/notification-center'
-import { createNotificationOccurrenceConsumer } from '@core/notifications/occurrence-consumer'
 import { projectActiveToLegacy } from '@core/plugin/capabilities/ffmpeg-detect'
 import { wireCommandSystem } from '@core/plugin/commands/wire'
 import type { NativeFinalizeFilesystemAdapter } from '@core/plugin/finalize/filesystem-adapter'
@@ -54,15 +72,22 @@ import {
   parsePluginIdleDisposeMs,
 } from '@core/plugin/host/plugin-host'
 import { PluginInstaller } from '@core/plugin/install/plugin-installer'
+import { PluginHttpClient } from '@core/plugin/network/plugin-http-client'
 import { PluginRegistry } from '@core/plugin/plugin-registry'
 import { RegistryClient } from '@core/plugin/registry/registry-client'
 import type { PluginHookRuntime } from '@core/plugin/runtime/plugin-hook-runtime'
 import { createPluginRuntime } from '@core/plugin/runtime/runtime-factory'
 import { PluginRuntimeStartupCoordinator } from '@core/plugin/runtime/startup-coordinator'
+import { LibsodiumSecretStore } from '@core/plugin/secret-store-libsodium'
+import { PluginSecurityService } from '@core/plugin/security/security-service'
 import { PluginStateStore } from '@core/plugin/state/plugin-state-store'
 import { BuiltinUpdater } from '@core/plugin/update/builtin-updater'
 import { AppliedDownloadProxyPolicy } from '@core/proxy/applied-download-proxy-policy'
 import { ProxyBridgeManager } from '@core/proxy/proxy-bridge-manager'
+import {
+  DownloadHandoffJournal,
+  readHandoffActivationOwners,
+} from '@core/session/download-handoff-journal'
 import type { DurableFinalizeRuntime } from '@core/session/durable-finalize-runtime'
 import { MotrixDatabase } from '@core/session/motrix-database'
 import { SessionManager } from '@core/session/session-manager'
@@ -79,12 +104,8 @@ import {
   reAddTask as reAddTaskAction,
   resumeTask as resumeTaskAction,
 } from '@core/task/actions'
-import {
-  type FinalizeArtifactCommitRequest,
-  finalizeTask,
-} from '@core/task/actions/finalize-task'
+import { finalizeTask } from '@core/task/actions/finalize-task'
 import { removeTask } from '@core/task/actions/remove-task'
-import { commitPolledTerminalTransition } from '@core/task/actions/shared'
 import { countActiveDownloads } from '@core/task/active-downloads'
 import { CompletedEngineTaskCleanup } from '@core/task/completed-engine-task-cleanup'
 import { handleCreateTask } from '@core/task/create-task-handler'
@@ -92,21 +113,12 @@ import { DirectResourceValidatorService } from '@core/task/direct-resource-valid
 import { FileCleanupServiceImpl } from '@core/task/file-cleanup-service'
 import { FinalNamePickerImpl } from '@core/task/final-name-picker'
 import { MediaMetaStoreImpl } from '@core/task/media-meta-store'
-import {
-  hasEngineTaskDelta,
-  mergeEngineTask,
-} from '@core/task/merge-engine-task'
-import { createFailureLogConsumer } from '@core/task/occurrences/log-consumer'
 import { OccurrenceDispatcher } from '@core/task/occurrences/occurrence-dispatcher'
 import { shouldEvictFromEngine } from '@core/task/should-evict-from-engine'
-import { shouldSkipEngineCompletionFinalize } from '@core/task/should-skip-engine-completion-finalize'
 import { shouldTriggerTransitionSave } from '@core/task/should-trigger-transition-save'
 import { slimTasksForBroadcast } from '@core/task/slim-task-for-broadcast'
 import { TaskManager } from '@core/task/task-manager'
-import {
-  defaultRecoveryFs,
-  TaskRecoveryServiceImpl,
-} from '@core/task/task-recovery-service'
+import type { TaskRecoveryServiceImpl } from '@core/task/task-recovery-service'
 import { TaskUpdatePublisher } from '@core/task/task-update-publisher'
 import { TorrentMetaStoreImpl } from '@core/task/torrent-meta-store'
 import { MagnetTracker } from '@core/torrent/magnet-tracker'
@@ -118,54 +130,59 @@ import {
   TrackerStore,
   TrackerSyncer,
 } from '@core/tracker'
-import type { NatManager } from '@motrix/nat'
+import { TaskTrackerRepository } from '@core/tracker/task-tracker-repository'
+import { type NatManager, NetworkMonitor } from '@motrix/nat'
 import { APP_ID } from '@shared/constants'
 import { DEFAULT_LOCALE, type SupportedLocale } from '@shared/constants/locales'
+import { LEGACY_MIGRATION_INVITATION_ROUTE } from '@shared/lib/legacy-import-navigation'
 import {
   ALL_DOWNLOADS_ROUTE,
   resolveTaskRoute,
 } from '@shared/lib/task-navigation'
 import { Events } from '@shared/protocol/events'
+import { Queries } from '@shared/protocol/queries'
 import {
   DEFAULT_BYTE_UNIT_PREFERENCE,
   resolveByteUnitSystem,
 } from '@shared/schemas/byte-unit-system'
 import { REGISTRY_CACHE_FILENAME } from '@shared/schemas/registry'
+import { CliToolReason } from '@shared/types/cli-tool'
 import { EngineState } from '@shared/types/engine'
 import type { AppNotification } from '@shared/types/notification'
+import { getHiddenNotificationKinds } from '@shared/types/notification'
 import type { AppSettings } from '@shared/types/settings'
 import type { DownloadTask } from '@shared/types/task'
-import { TaskType } from '@shared/types/task'
+import { TaskStatus, TaskType } from '@shared/types/task'
 import type { TaskOccurrence } from '@shared/types/task-occurrence'
 import {
   app,
   type BrowserWindow,
   dialog,
+  ipcMain,
   autoUpdater as nativeAutoUpdater,
   powerMonitor,
   shell,
   systemPreferences,
 } from 'electron'
-import { autoUpdater } from 'electron-updater'
 import { bootstrapBridge, createNativeMessagingInstaller } from './bridge'
 import { BridgeManager } from './bridge/bridge-manager'
-import { isPackagedLinuxFlatpak } from './bridge/flatpak-environment'
 import {
-  isElectronSelfUpdateSupported,
-  resolvePackagedLinuxSnapEnvironment,
-} from './bridge/snap-environment'
+  activateDesktopHandoff,
+  desktopDownloadHandoff,
+} from './bridge/desktop-download-handoff'
+import { isPackagedLinuxFlatpak } from './bridge/flatpak-environment'
+import { resolvePackagedLinuxSnapEnvironment } from './bridge/snap-environment'
 import { CliToolService } from './cli/cli-tool-service'
-import { resolveExecutable } from './cli/shell-environment'
 import { CommandRegistry } from './commands/command-registry'
 import { ContextStore } from './commands/context-store'
 import { registerAllCommands } from './commands/definitions'
 import { KeybindingRegistry } from './commands/keybindings/keybinding-registry'
 import type { CommandDeps } from './commands/types'
+import { createAppUpdateService } from './core/app-update-service'
 import {
   DevelopmentUpdateSimulator,
   shouldUseDevelopmentUpdateSimulator,
 } from './core/development-update-simulator'
-import { UpdateManager } from './core/update-manager'
 import { registerUpdateQuitPreparation } from './core/update-quit-preparation'
 import { setupExceptionHandler } from './exception-handler'
 import { registerApplicationMenuIpc } from './ipc/application-menu'
@@ -175,10 +192,19 @@ import { registerDisclaimerIpc } from './ipc/disclaimer'
 import { setupEventForwarding } from './ipc/events'
 import { registerNotificationIpc } from './ipc/notifications'
 import { registerQueryHandlers } from './ipc/queries'
+import { registerTrustedIpcHandler } from './ipc/trusted-ipc'
 import { setupLauncher } from './launcher'
-import { i18n } from './lib/i18n'
+import {
+  defaultLegacyRoots,
+  legacyPidRunning,
+  registerLegacyImportIpc,
+} from './legacy-import/desktop-import'
+import { LegacyImportNavigation } from './legacy-import/navigation-state'
+import { applyMainLocale, i18n } from './lib/i18n'
 import { setupLogger } from './logger'
 import { MainProcessWorkCoordinator } from './main-process-work-coordinator'
+import { createYtdlpInstallation } from './media/ytdlp-installation'
+import { createShellYtdlpResolver } from './media/ytdlp-media-resolver'
 import { installAllMenubarContributions } from './menu/contributions'
 import { suppressMacOSAutomaticFullscreenMenuItem } from './menu/macos-fullscreen-menu'
 import { MenuManager } from './menu/menu-manager'
@@ -188,13 +214,28 @@ import { createOsNotificationBridge } from './notifications/os-bridge'
 import { DisclaimerGate } from './onboarding/disclaimer-gate'
 import { setupAppImageIntegration } from './platform/appimage-integration-host'
 import { syncAutoLaunch } from './platform/auto-launch'
+import { setupCompletionShutdown } from './platform/completion-shutdown'
 import { resolveDefaultSaveDirOptions } from './platform/default-save-dir'
 import { resolveDesktopBackgroundPolicy } from './platform/desktop-background-policy'
+import { resolveDistributionContext } from './platform/distribution-context'
+import { setupDownloadProgress } from './platform/download-progress'
 import { removePathRecursive, renameAtomic } from './platform/fs-helpers'
+import { setupGraphicsRecovery } from './platform/graphics-recovery-runtime'
+import { getMacUpdateInstallBlockReason } from './platform/mac-update-install-policy'
 import { setupNativeThemeSync } from './platform/native-theme-sync'
+import {
+  getPortableProfile,
+  PortableProfileError,
+} from './platform/portable-profile'
+import {
+  portableEngineStateDirectory,
+  relocatePortableProfile,
+} from './platform/portable-relocation'
 import { setupPowerManager } from './platform/power-manager'
 import { createProtocolManager } from './platform/protocol-manager'
+import { isElectronSelfUpdateSupported } from './platform/self-update-policy'
 import { createElectronPlatformServices } from './platform/services'
+import { setupSystemAccentColorSync } from './platform/system-accent-color'
 import { removeTaskPath } from './platform/task-file-remover'
 import { setupTray } from './platform/tray'
 import { createElectronCapabilityHost } from './plugin/capability-host'
@@ -205,6 +246,7 @@ import {
 } from './plugin/ffmpeg-detect-electron'
 import { resolvePluginHostLanguage } from './plugin/host-language'
 import { resolvePluginsDir } from './plugin/plugins-dir'
+import { resolveVerifiedFfmpeg } from './plugin/verified-ffmpeg-electron'
 import { createMainProxyApplier } from './proxy/wiring'
 import { QuitController } from './quit/quit-controller'
 import {
@@ -215,6 +257,8 @@ import {
   LiquidGlassController,
   shouldEnableLiquidGlassByDefault,
 } from './window/liquid-glass'
+import { MagnetSelectionQueue } from './window/magnet-selection-queue'
+import { createRendererRecoveryRuntime } from './window/renderer-recovery-runtime'
 import { initializeRendererUrlPolicy } from './window/renderer-url-policy'
 import { WindowManager } from './window/window-manager'
 import { resolveMainWindowStartupPlan } from './window/window-startup-plan'
@@ -223,7 +267,13 @@ import { resolveMainWindowStartupPlan } from './window/window-startup-plan'
 
 suppressMacOSAutomaticFullscreenMenuItem(process.platform, systemPreferences)
 
-if (process.platform === 'win32') {
+const distributionContext = resolveDistributionContext({
+  platform: process.platform,
+  isPackaged: app.isPackaged,
+  windowsStore: process.windowsStore,
+})
+
+if (process.platform === 'win32' && !distributionContext.isWindowsPackage) {
   app.setAppUserModelId(APP_ID)
 }
 
@@ -244,12 +294,34 @@ if (process.platform === 'linux') {
   app.commandLine.appendSwitch('password-store', 'basic')
 }
 
-const platform = createElectronPlatformServices()
+const platform = (() => {
+  try {
+    return createElectronPlatformServices(distributionContext)
+  } catch (error) {
+    if (error instanceof PortableProfileError) {
+      dialog.showErrorBox(
+        i18n.t('settings.portable.title'),
+        i18n.t('settings.portable.startupError')
+      )
+      app.exit(1)
+    }
+    throw error
+  }
+})()
+const portableProfile = getPortableProfile()
 const rendererUrlPolicy = initializeRendererUrlPolicy({
   isPackaged: app.isPackaged,
   appPath: app.getAppPath(),
   devServerUrl: app.isPackaged ? null : process.env.VITE_DEV_SERVER_URL,
 })
+
+// Immutable startup capability must be available before onboarding or settings
+// windows mount; late service registration can still be waiting on plugin IO.
+registerTrustedIpcHandler(Queries.GetPortableMode, () => ({
+  enabled: Boolean(portableProfile),
+  dataDirectory: portableProfile?.dataDir,
+}))
+app.once('will-quit', () => ipcMain.removeHandler(Queries.GetPortableMode))
 
 // ─── Logger ─────────────────────────────────────────────
 
@@ -282,6 +354,10 @@ const speedHistoryStore = new SpeedHistoryStore()
 const taskSpeedHistoryStore = new TaskSpeedHistoryStore()
 const torrentParser = new TorrentParser()
 let windowManager: WindowManager
+let graphicsRuntime: ReturnType<typeof setupGraphicsRecovery> | undefined
+let rendererRecovery:
+  | ReturnType<typeof createRendererRecoveryRuntime>
+  | undefined
 let transferStats: TransferStatsRuntime | null = null
 let taskActivityService: TaskActivityService | null = null
 let taskInspectorActivityRuntime: TaskInspectorActivityRuntime | null = null
@@ -318,20 +394,25 @@ const settingsFlatpakEnvironment =
     isPackaged: app.isPackaged,
     env: process.env,
   })
-const defaultSaveDirOptions = resolveDefaultSaveDirOptions({
-  snapEnvironment: settingsSnapEnvironment,
-  getSystemDownloadsDir: () => app.getPath('downloads'),
-  getHomeDir: homedir,
-  ensureDirectory: (directory) => mkdirSync(directory, { recursive: true }),
-  onSystemDownloadsDirError: (error, fallbackDir) =>
-    log.warn(
-      { err: error, fallbackDir },
-      'system downloads directory unavailable; using home fallback'
-    ),
-})
+const defaultSaveDirOptions = portableProfile
+  ? { defaultSaveDir: portableProfile.downloadsDir }
+  : resolveDefaultSaveDirOptions({
+      snapEnvironment: settingsSnapEnvironment,
+      getSystemDownloadsDir: () => app.getPath('downloads'),
+      getHomeDir: homedir,
+      ensureDirectory: (directory) => mkdirSync(directory, { recursive: true }),
+      onSystemDownloadsDirError: (error, fallbackDir) =>
+        log.warn(
+          { err: error, fallbackDir },
+          'system downloads directory unavailable; using home fallback'
+        ),
+    })
 const cliToolService = new CliToolService({
+  manualOnlyReason: portableProfile ? CliToolReason.Portable : undefined,
   directInstallSupported:
-    !settingsFlatpakEnvironment && settingsSnapEnvironment === null,
+    !portableProfile &&
+    !settingsFlatpakEnvironment &&
+    settingsSnapEnvironment === null,
 })
 const settingsManager = new SettingsManager(settingsPath, {
   defaultByteUnitSystem: resolveByteUnitSystem(
@@ -343,42 +424,16 @@ const settingsManager = new SettingsManager(settingsPath, {
   }),
   ...defaultSaveDirOptions,
   onChange: (old, updated) => {
-    eventBus.emit(Events.SettingsChanged, { old, updated })
-    if (old.app.liquidGlassEffect !== updated.app.liquidGlassEffect) {
-      eventBus.emit(Events.LiquidGlassChanged, {
-        liquidGlassEffect: updated.app.liquidGlassEffect,
-      })
-    }
-    if (old.app.byteUnitSystem !== updated.app.byteUnitSystem) {
-      eventBus.emit(Events.ByteUnitSystemChanged, {
-        byteUnitSystem: updated.app.byteUnitSystem,
-      })
-    }
-    if (
-      JSON.stringify(old.app.directoryPreferences) !==
-      JSON.stringify(updated.app.directoryPreferences)
-    ) {
-      eventBus.emit(
-        Events.DirectoryPreferencesChanged,
-        structuredClone(updated.app.directoryPreferences)
+    if (old.app.hardwareAcceleration !== updated.app.hardwareAcceleration) {
+      graphicsRuntime?.recovery.preferenceChanged(
+        updated.app.hardwareAcceleration
       )
     }
-    if (old.app.reduceMotion !== updated.app.reduceMotion) {
-      eventBus.emit(Events.ReducedMotionChanged, {
-        reduceMotion: updated.app.reduceMotion,
-      })
-    }
-    // Forward GeoIP changes to the manager so it can swap the in-memory
-    // reader when `enabled` flips. The manager guards itself against
-    // reentrancy (own update() calls don't loop because they only mutate
-    // lastUpdatedAt/databaseVersion, which the change listener ignores).
-    if (
-      geoipManager &&
-      (old.geoip.enabled !== updated.geoip.enabled ||
-        old.geoip.source !== updated.geoip.source)
-    ) {
-      void geoipManager.onSettingsChanged(old.geoip, updated.geoip)
-    }
+    dispatchSettingsChangedEvents(old, updated, {
+      eventBus,
+      geoipManager,
+      speedLimitController,
+    })
     if (
       windowManager &&
       process.platform === 'darwin' &&
@@ -394,12 +449,6 @@ const settingsManager = new SettingsManager(settingsPath, {
       // Let the settings IPC response reach its renderer before a newly
       // enabled policy is allowed to release any hidden window.
       setTimeout(() => windowManager?.reconcileWindowRetention(), 100)
-    }
-    if (
-      speedLimitController &&
-      JSON.stringify(old.speedLimit) !== JSON.stringify(updated.speedLimit)
-    ) {
-      void speedLimitController.recompute()
     }
   },
 })
@@ -417,7 +466,13 @@ log.info({ extraDir: platform.extraResourceDir }, 'resolved extra directory')
 
 const configBuilder = new Aria2ConfigBuilder(
   path.join(platform.extraResourceDir, 'aria2.conf'),
-  platform.userDataDir
+  platform.userDataDir,
+  {
+    supervisorPid: process.pid,
+    ...(portableProfile
+      ? { persistenceDirectory: portableEngineStateDirectory(portableProfile) }
+      : {}),
+  }
 )
 const trustStore = new Aria2TrustStore(platform.userDataDir)
 
@@ -442,9 +497,7 @@ const occurrenceDispatcher = new OccurrenceDispatcher({
 
 // ─── Task lifecycle helpers ─────────────────────────────
 
-const finalNamePicker = new FinalNamePickerImpl({
-  exists: pathExists,
-})
+const finalNamePicker = new FinalNamePickerImpl()
 const torrentMetaStore = new TorrentMetaStoreImpl(
   path.join(platform.userDataDir, 'torrents')
 )
@@ -460,8 +513,10 @@ const fileCleanupService = new FileCleanupServiceImpl({
 
 let rpcClient: Aria2RpcClient
 let supervisor: EngineSupervisor
+let pluginHttpClient: PluginHttpClient | undefined
 let proxyBridge: ProxyBridgeManager
 let speedLimitController: SpeedLimitController
+let handoffJournal: DownloadHandoffJournal | undefined
 let sessionManager: SessionManager
 let completedEngineTaskCleanup: CompletedEngineTaskCleanup
 let pollingScheduler: PollingScheduler
@@ -476,6 +531,7 @@ let recoveryService: TaskRecoveryServiceImpl | undefined
 let dnsFallbackRetry: ((taskId: string) => Promise<unknown>) | undefined
 let trayHandle: ReturnType<typeof setupTray> | null = null
 let natManager: NatManager | null = null
+let stopNatDiagnostics: (() => Promise<void>) | null = null
 let trackerManager: TrackerManager | null = null
 let menuManager: MenuManager | null = null
 let osNotificationBridge: { dispose(): void } | null = null
@@ -491,8 +547,13 @@ let postDeliveryLoop: Promise<void> | null = null
 let devWatcherHandle: { close(): Promise<void> } | null = null
 let bridgeManager: BridgeManager | null = null
 let magnetTracker: MagnetTracker | null = null
+let pageTransfers: PageTransfers | undefined
+let mediaSelections: MediaSelectionQueue | undefined
 let segmentClient: Aria2SegmentClient | null = null
 let disposeIpcIngress: (() => void) | null = null
+let legacyImportService: LegacyImportService | null = null
+let legacyBtActivationService: LegacyBtActivationService | null = null
+let legacyHttpActivationService: LegacyHttpActivationService | null = null
 let pendingDisclaimerGate: DisclaimerGate | null = null
 const mainProcessWork = new MainProcessWorkCoordinator()
 const pollingNotificationUnsubscribers: Array<() => void> = []
@@ -545,6 +606,8 @@ function performCleanup(): Promise<void> {
     // synchronously. Cancellation-capable teardown must begin before awaiting
     // the drain: startup can be blocked on the engine/plugin/session that only
     // those teardown operations can release.
+    void legacyBtActivationService?.drain()
+    void legacyHttpActivationService?.drain()
     const acceptedWorkDrain = mainProcessWork.stopAndDrain()
     postDeliveryAbortController?.abort()
     await ingressClose
@@ -553,8 +616,8 @@ function performCleanup(): Promise<void> {
       safely('completed-engine-tasks', () =>
         completedEngineTaskCleanup?.stopAndDrain()
       ),
-      // The bridge owns long-lived HLS/DASH/mux jobs. Closing it cancels media
-      // work and drains accepted bridge handlers.
+      // Accepted bridge requests may be waiting for engine readiness.
+      // Let them drain in parallel with engine shutdown.
       safely('bridge', () => bridgeManager?.stop()),
       safely('rpc-notifications', () => {
         for (const unsubscribe of pollingNotificationUnsubscribers.splice(0)) {
@@ -567,6 +630,7 @@ function performCleanup(): Promise<void> {
         devWatcherHandle = null
         await handle?.close()
       }),
+      safely('plugin-network', () => pluginHttpClient?.close()),
       safely('plugin-host', async () => {
         await postDeliveryLoop
         postDeliveryLoop = null
@@ -582,15 +646,25 @@ function performCleanup(): Promise<void> {
           await host?.shutdown()
         }
       }),
+      safely('media-selections', () => mediaSelections?.stopAndDrain()),
       safely('magnet', () => magnetTracker?.stopAndDrain()),
       safely('speed-limit', () => speedLimitController?.stop()),
       safely('geoip', () => geoipManager?.stop()),
-      safely('nat', () => natManager?.stop()),
+      safely('nat', async () => {
+        await stopNatDiagnostics?.()
+        await natManager?.stop()
+      }),
     ])
+    // The bridge and the desktop share this coordinator. Its cancellation
+    // removes aria2 rows and needs RPC until those removals finish.
+    const mediaDrain = safely('media-transfers', () =>
+      pageTransfers?.coordinator.stopAndDrain()
+    )
     // Tracker edits pause active tasks while changing bt-tracker. Drain their
     // unconditional resume compensation while both Session persistence and
     // engine RPC are still available.
     await safely('tracker', () => trackerManager?.stopAndDrain())
+    await mediaDrain
     await Promise.all([
       cancellationDrain,
       safely('session', () => sessionManager?.stopAndDrain()),
@@ -615,6 +689,13 @@ function performCleanup(): Promise<void> {
         log.warn('transfer statistics final checkpoint failed')
       }
     })
+    await safely('legacy-bt-activation', () =>
+      legacyBtActivationService?.drain()
+    )
+    await safely('legacy-http-activation', () =>
+      legacyHttpActivationService?.drain()
+    )
+    await safely('legacy-import', () => legacyImportService?.drain())
     await safely('database', () => {
       if (motrixDb?.database.open) motrixDb.close()
     })
@@ -629,44 +710,24 @@ function loadWindowUrl(win: BrowserWindow, route: string) {
   const params = new URLSearchParams(query)
   params.set('locale', resolvedApplicationLocale)
   const localizedRoute = `${pathname}?${params.toString()}`
-  rendererUrlPolicy.loadWindow(win, localizedRoute)
+  return rendererUrlPolicy.loadWindow(win, localizedRoute)
 }
 
-// Send an IPC event to the add-task window without racing the renderer
-// load. useExternalHydration only subscribes after React mounts (one
-// useEffect tick after did-finish-load), so dispatching SetAddTaskMode
-// immediately after windowManager.open('add-task') drops the event on
-// cold-start protocol clicks. Strategy:
-//   1. If the page is still loading → wait for did-finish-load.
-//   2. Defer 100ms so React reconciliation + useEffect run and the
-//      renderer's transport.on(...) subscriptions are attached.
+// Durable UI intents are released only when the actual consumer is mounted.
 function dispatchWhenReady(
   win: BrowserWindow,
   channel: string,
   payload: unknown,
   resolvePayload?: () => unknown
 ) {
-  const dispatchLog = getLogger('dispatch')
-  const send = (reason: string) => {
-    setTimeout(() => {
-      if (!win.isDestroyed()) {
-        dispatchLog.info({ channel, reason }, 'webContents.send firing')
-        win.webContents.send(
-          channel,
-          resolvePayload ? resolvePayload() : payload
-        )
-      } else {
-        dispatchLog.warn({ channel, reason }, 'window destroyed before send')
-      }
-    }, 100)
-  }
-  const loading = win.webContents.isLoading()
-  dispatchLog.info({ channel, loading }, 'dispatchWhenReady entered')
-  if (loading) {
-    win.webContents.once('did-finish-load', () => send('did-finish-load'))
-  } else {
-    send('already-loaded')
-  }
+  const id = (
+    ['main', 'add-task', 'onboarding', 'create-torrent'] as const
+  ).find((id) => windowManager?.get(id) === win)
+  if (!id || win.isDestroyed()) return
+  if (rendererRecovery?.intents.deliver(id, channel, payload, resolvePayload))
+    return
+  // Snapshot notifications have a query-on-mount consumer and need no replay.
+  win.webContents.send(channel, resolvePayload ? resolvePayload() : payload)
 }
 
 // Notifications and protocol links share the same last-moment availability
@@ -684,25 +745,36 @@ function navigateToTask(taskId: string) {
   })
 }
 
-// Each new add-task BrowserWindow gets a `closed` listener that resets
-// protocolManager's dialog state. Without this, after the first .torrent
-// open + close, dialogActive stays true and subsequent opens fall through
-// to the queue-increment path (TorrentQueueSizeChanged) instead of
-// ProtocolTorrentFile — which leaves the freshly precreated window stuck
-// on the Links tab without meta/files. WeakSet so destroyed windows are
-// GC'd and we hook each fresh BrowserWindow exactly once.
-const protocolHookedWindows = new WeakSet<BrowserWindow>()
-
-function hookAddTaskCloseReset(win: BrowserWindow) {
-  if (protocolHookedWindows.has(win)) return
-  protocolHookedWindows.add(win)
-  win.once('closed', () => {
-    protocolManager?.resetDialogState()
-  })
-}
+let protocolNoticeActive = false
 
 const protocolManager = createProtocolManager({
-  getWindow: () => windowManager?.get('main') ?? null,
+  onShowMain: () => windowManager?.show('main'),
+  onNavigate: (route) => {
+    if (!windowManager) return
+    windowManager.show('main')
+    const win = windowManager.get('main')
+    if (!win || win.isDestroyed()) return
+    dispatchWhenReady(win, Events.NavigateTo, route)
+  },
+  onNotice: (notice) => {
+    // Native feedback also works before the renderer subscribes. Coalesce
+    // repeated external clicks while a notice is already on screen.
+    if (protocolNoticeActive) return
+    protocolNoticeActive = true
+    runShellAsyncWork('protocol notice', async () => {
+      try {
+        if (!mainProcessWork.isAccepting()) return
+        windowManager?.show('main')
+        await dialog.showMessageBox({
+          type: 'info',
+          title: i18n.t('protocol.title'),
+          message: i18n.t(`protocol.${notice}`),
+        })
+      } finally {
+        protocolNoticeActive = false
+      }
+    })
+  },
   settingsManager,
   torrentParser,
   // In an AppImage, appimage-integration owns the scheme defaults; don't let
@@ -712,14 +784,9 @@ const protocolManager = createProtocolManager({
   // motrix://new-task?uri=...) open add-task with Links prefilled.
   onOpenAddTask: (params) => {
     if (!windowManager) return
-    // show() handles positioning (centers on main when visible). Calling
-    // without options skips its built-in setTimeout(100ms) — we route
-    // through dispatchWhenReady so cold-start clicks land after
-    // useExternalHydration has subscribed.
     windowManager.show('add-task')
     const win = windowManager.get('add-task')
     if (!win || win.isDestroyed()) return
-    hookAddTaskCloseReset(win)
     dispatchWhenReady(win, Events.SetAddTaskMode, params)
   },
   // .torrent file association (and queue increments) ship a parsed
@@ -731,8 +798,14 @@ const protocolManager = createProtocolManager({
     windowManager.show('add-task')
     const win = windowManager.get('add-task')
     if (!win || win.isDestroyed()) return
-    hookAddTaskCloseReset(win)
-    dispatchWhenReady(win, channel, payload)
+    dispatchWhenReady(
+      win,
+      channel,
+      payload,
+      channel === Events.ProtocolTorrentFile
+        ? () => protocolManager.getCurrentTorrentSnapshot()
+        : undefined
+    )
   },
   // motrix://plugins/<id> — navigation-only by contract
   // (.claude/rules/plugin-registry.md): open the marketplace detail route in
@@ -769,6 +842,13 @@ const launcher = setupLauncher({
   },
 })
 
+// Run synchronously before ready, after the launcher owns this profile.
+// SettingsManager loads asynchronously after ready, which is too late for
+// Electron's hardware acceleration switch.
+if (app.hasSingleInstanceLock()) {
+  graphicsRuntime = setupGraphicsRecovery(platform.userDataDir, settingsPath)
+}
+
 function runShellAsyncWork(
   label: string,
   operation: () => Promise<void>
@@ -794,212 +874,98 @@ function runShellAsyncWork(
 
 // ─── Polling Callback ───────────────────────────────────
 
-async function handlePolledTasks(
-  rawTasks: Aria2RawStatus[],
-  source: PollingTaskUpdateSource
-): Promise<void> {
-  if (supervisor.getState() !== EngineState.Ready) return
-  let dirty = false
-  for (const raw of rawTasks) {
-    if (shouldSkipForPendingMagnetMetadata(raw, magnetTracker)) {
-      continue
-    }
-    // Segment downloads run on the shared aria2 daemon. Skip phantom
-    // DownloadTask minting for gids that belong to active segment downloads.
-    // The SegmentDownloader's own completion handling is independent — it
-    // subscribes via Aria2SegmentClient's fan-out callbacks, so this skip
-    // does NOT affect segment download progress or completion.
-    if (segmentClient?.isSegmentGid(raw.gid)) {
-      continue
-    }
-    // Backstop for the segment-gid add/remove timing races: a segment can be
-    // live in aria2 but momentarily absent from segmentClient.active (between
-    // addUri's RPC reply and active.add, or between active.delete and aria2
-    // actually dropping the group on forceRemove). Segment downloads ALWAYS
-    // write under mediaTmpRoot, so suppress minting for any such row — this is
-    // independent of skip-set timing and kills the phantom "seg" task leak.
-    if (mediaTmpRoot && raw.dir.startsWith(mediaTmpRoot)) {
-      continue
-    }
-    // A remove/GID swap can complete after this poll's RPC captured the old
-    // row but before reconciliation runs. Do not reinterpret that explicitly
-    // retired ownership as a brand-new aria2 orphan.
-    if (taskManager.isEngineTaskIdRetired(raw.gid)) {
-      continue
-    }
-
-    const translated = translateRawToTask(raw)
-    if (await completedEngineTaskCleanup?.observe(translated)) {
-      dirty = true
-      continue
-    }
-    const existing = taskManager.getByEngineTaskId(raw.gid)
-    if (existing) {
-      const merged = mergeEngineTask(existing, translated)
-      if (hasEngineTaskDelta(existing, merged)) {
-        let publishedTerminal = false
-        if (existing.status !== merged.status) {
-          log.info(
-            {
-              gid: raw.gid,
-              taskId: existing.id,
-              from: existing.status,
-              to: merged.status,
-            },
-            'task status changed'
-          )
-          // A poll-detected transition into Completed/Error is committed
-          // through the occurrence-aware durable path INSTEAD OF the
-          // batch requestSave() below — this task gets its own single-task
-          // write (task row + occurrence row, one transaction) rather than
-          // waiting on (or duplicating) the batch flush. Awaited inline
-          // and published only on success: a terminal status that reached
-          // the renderer without its row on disk would revert on the next
-          // restart with no occurrence ever recorded. Terminal-vs-not is
-          // owned by commitPolledTerminalTransition itself — a non-terminal
-          // destination comes back as 'not-terminal' with nothing written.
-          const outcome = await commitPolledTerminalTransition(
-            existing.status,
-            merged,
-            {
-              persistTaskWithOccurrence,
-              occurrenceDispatcher,
-              publish: (task) => taskManager.set(task.id, task),
-              runTaskMutation: <T>(
-                taskIds: readonly string[],
-                operation: () => Promise<T>
-              ) =>
-                taskInspectorActivityRuntime
-                  ? taskInspectorActivityRuntime.runTaskMutation(
-                      taskIds,
-                      operation
-                    )
-                  : operation(),
-              log,
-            }
-          )
-          // Nothing was published and nothing is durable: leave the prior
-          // in-memory state (and its aria2 row) alone so the next poll
-          // observes the same delta and retries.
-          if (outcome === 'persist-failed') continue
-          publishedTerminal = outcome === 'published'
-          if (
-            outcome === 'not-terminal' &&
-            shouldTriggerTransitionSave(existing.status, merged.status)
-          ) {
-            // Capture mirror snapshot before aria2_motrix may zero fields.
-            // requestSave coalesces with neighboring transitions in the
-            // same poll tick (e.g. several tasks flipping Queued →
-            // Downloading on the first active poll) so this stays cheap.
-            void sessionManager
-              .requestSave()
-              .catch((err) =>
-                log.warn({ err, taskId: existing.id }, 'transition save failed')
-              )
-          }
-          if (
-            shouldEvictFromEngine(existing.status, merged.status, existing.type)
-          ) {
-            // Either BT/Magnet seeding just satisfied its ratio/time target,
-            // or the task just landed in Error (see shouldEvictFromEngine).
-            // For Error this is in-session hygiene — the task row is already
-            // durable via commitPolledTerminalTransition, and the restore
-            // shield in SessionManager is what stops the per-boot duplicate
-            // notification. Order matters:
-            //   1. requestSave so announceList / isPrivate / file
-            //      structure are durable — adoptByMetadata reads these
-            //      to rebuild task.bt for the Trackers/Files tabs after
-            //      the aria2 row is gone. Coalescing matters here: a burst
-            //      of same-tick Error transitions (host down → 50 tasks
-            //      fail at once) folds into one save instead of N full
-            //      flushes.
-            //   2. removeDownloadResult to purge aria2.db's
-            //      `download_history` + session row so the next launch
-            //      doesn't reload it.
-            // Promise chained so save→remove run sequentially without
-            // blocking the polling loop. See SessionManager.restore Pass 2.
-            runShellAsyncWork('terminal engine eviction', async () => {
-              try {
-                await sessionManager.requestSave()
-                if (!mainProcessWork.isAccepting()) return
-                await aria2Adapter.removeDownloadResult(merged.engineTaskId)
-              } catch (err) {
-                log.warn(
-                  {
-                    err,
-                    taskId: existing.id,
-                    gid: merged.engineTaskId,
-                  },
-                  'terminal engine eviction failed'
-                )
-              }
-            })
-          }
-        }
-        // Sync task_files whenever the engine reports a non-empty file
-        // list — covers BT/magnet metadata arrival, fresh tasks, AND
-        // legacy tasks restored from a prior session where the auto-sync
-        // trigger never ran, plus placeholder rows written by older magnet
-        // swaps. The helper validates structural completeness before its
-        // early-exit, so the steady-state cost remains ~one prepared query.
-        if (merged.fileCount > 0) {
-          runShellAsyncWork('task-files sync', () =>
-            syncTaskFilesIfIncomplete(existing.id, merged.engineTaskId)
+function createMainPolledTasksHandler() {
+  return createPolledTasksHandler({
+    supervisor,
+    rpcClient,
+    taskManager,
+    sessionManager,
+    occurrenceDispatcher,
+    persistTask,
+    persistTaskWithOccurrence,
+    publishTaskUpdate,
+    log,
+    retireMetadataGid: (gid) => {
+      runShellAsyncWork('followed magnet metadata eviction', async () => {
+        try {
+          if (!mainProcessWork.isAccepting()) return
+          await aria2Adapter.removeDownloadResult(gid)
+        } catch (err) {
+          log.warn(
+            { err, gid },
+            'failed to remove followed magnet metadata result'
           )
         }
-        if (!publishedTerminal) taskManager.set(existing.id, merged)
-        dirty = true
-      }
-    } else {
-      const id = newTaskId()
-      const discoveredTask: DownloadTask = { ...translated, id }
-      const persistParent = (): Promise<void> => persistTask(discoveredTask)
-      try {
-        if (taskInspectorActivityRuntime) {
-          await taskInspectorActivityRuntime.parentTaskCreated(
-            discoveredTask,
-            persistParent
-          )
-        } else {
-          await persistParent()
-        }
-      } catch (err) {
-        // Nothing has been published yet. Leave the engine row ownerless so
-        // the next poll retries the complete parent write with no Activity FK
-        // race and no in-memory task that would disappear after restart.
-        log.warn(
-          { err, gid: raw.gid, taskId: id },
-          'engine task adoption failed'
+      })
+    },
+    shouldSkipRawTask: (raw) =>
+      shouldSkipForPendingMagnetMetadata(raw, magnetTracker) ||
+      Boolean(segmentClient?.isSegmentGid(raw.gid)) ||
+      Boolean(mediaTmpRoot && raw.dir.startsWith(mediaTmpRoot)),
+    observeCompletedCleanup: async (translated) =>
+      Boolean(await completedEngineTaskCleanup?.observe(translated)),
+    runTaskMutation: (taskIds, operation) =>
+      taskInspectorActivityRuntime
+        ? taskInspectorActivityRuntime.runTaskMutation(taskIds, operation)
+        : operation(),
+    createParent: async (discoveredTask, persistParent) => {
+      if (taskInspectorActivityRuntime) {
+        await taskInspectorActivityRuntime.parentTaskCreated(
+          discoveredTask,
+          persistParent
         )
-        continue
+      } else {
+        await persistParent()
       }
-      taskManager.set(id, discoveredTask)
-      log.info(
-        { gid: raw.gid, taskId: id, name: translated.name },
-        'new task discovered from engine'
+    },
+    recordAuthoritativeReconnectAnchors: async (tasks) => {
+      await taskInspectorActivityRuntime?.recordAuthoritativeReconnectAnchors(
+        tasks
       )
-      // The complete parent is durable now, so FK-backed sidecars can be
-      // written immediately instead of waiting for a later batch save.
-      if (translated.fileCount > 0) {
-        runShellAsyncWork('task-files orphan sync', () =>
-          syncTaskFilesIfIncomplete(id, raw.gid)
-        )
+    },
+    recordSamples: (tasks) => {
+      taskInspectorActivityRuntime?.recordSamples(tasks)
+    },
+    onExistingStatusChanged: (existing, merged, outcome) => {
+      if (
+        outcome === 'not-terminal' &&
+        shouldTriggerTransitionSave(existing.status, merged.status)
+      ) {
+        void sessionManager
+          .requestSave()
+          .catch((err) =>
+            log.warn({ err, taskId: existing.id }, 'transition save failed')
+          )
       }
-      dirty = true
-    }
-  }
-  // Publish the full task snapshot (the publisher snapshots getAll() at
-  // flush time — the same array this tick just reconciled) so the renderer
-  // applies it directly without an IPC round-trip back for ListTasks.
-  // Skip publication when nothing changed.
-  const tasks = taskManager.getAll()
-  if (source === 'authoritative-poll') {
-    await taskInspectorActivityRuntime?.recordAuthoritativeReconnectAnchors(
-      tasks
-    )
-  }
-  taskInspectorActivityRuntime?.recordSamples(tasks)
-  if (dirty) publishTaskUpdate()
+      if (
+        !hasLegacyImport(existing) &&
+        shouldEvictFromEngine(
+          existing.status,
+          merged.status,
+          existing.type,
+          existing
+        )
+      ) {
+        runShellAsyncWork('terminal engine eviction', async () => {
+          try {
+            await sessionManager.requestSave()
+            if (!mainProcessWork.isAccepting()) return
+            await aria2Adapter.removeDownloadResult(merged.engineTaskId)
+          } catch (err) {
+            log.warn(
+              { err, taskId: existing.id, gid: merged.engineTaskId },
+              'terminal engine eviction failed'
+            )
+          }
+        })
+      }
+    },
+    onTaskFilesAvailable: (taskId, engineTaskId) => {
+      runShellAsyncWork('task-files sync', () =>
+        syncTaskFilesIfIncomplete(taskId, engineTaskId)
+      )
+    },
+  })
 }
 
 async function syncTaskFilesIfIncomplete(
@@ -1111,38 +1077,10 @@ function persistTaskWithOccurrence(
  * Units match aria2's RPC contract: `seedTime` is minutes, `seedRatio`
  * is a unit-less share ratio.
  */
-function getFinalizeSettings(): {
-  bt: { seedTime: number; seedRatio: number }
-} {
-  const engine = settingsManager.getEngine()
-  return {
-    bt: { seedTime: engine.seedTime, seedRatio: engine.seedRatio },
-  }
-}
-
 function buildFinalizeDeps(adapter: Aria2Adapter) {
-  const activityRecorder = requireTaskActivityService()
-  if (!hookAuditLog || !hookOrchestrator) {
-    throw new Error('plugin hook orchestrator is unavailable')
-  }
-  return {
-    taskManager: {
-      getById: (id: string) => taskManager.getById(id),
-      getAll: () => taskManager.getAll(),
-      set: (id: string, task: DownloadTask) => taskManager.set(id, task),
-      setReservedEngineTaskOwner: (
-        id: string,
-        task: DownloadTask,
-        engineTaskId: string
-      ) => taskManager.setReservedEngineTaskOwner(id, task, engineTaskId),
-      reserveEngineTaskId: (engineTaskId: string) =>
-        taskManager.reserveEngineTaskId(engineTaskId),
-      releaseEngineTaskIdReservation: (engineTaskId: string) =>
-        taskManager.releaseEngineTaskIdReservation(engineTaskId),
-      retireEngineTaskIdReservation: (engineTaskId: string) =>
-        taskManager.retireEngineTaskIdReservation(engineTaskId),
-      persist: persistTask,
-    },
+  return createFinalizeDepsFactory({
+    taskManager,
+    persistTask,
     persistTaskWithOccurrence,
     occurrenceDispatcher,
     publishTaskUpdate,
@@ -1151,40 +1089,34 @@ function buildFinalizeDeps(adapter: Aria2Adapter) {
     fs: { renameAtomic, removePathRecursive },
     torrentMetaStore,
     rebaseTaskFilePaths,
-    settings: { get: getFinalizeSettings },
+    settingsManager,
     eventBus,
-    activityRecorder,
-    orchestrator: hookOrchestrator,
-    auditLog: hookAuditLog,
+    getActivityRecorder: requireTaskActivityService,
+    getHookRuntime: () => {
+      if (!hookAuditLog || !hookOrchestrator) {
+        throw new Error('plugin hook orchestrator is unavailable')
+      }
+      if (!durableFinalizeRuntime) {
+        throw new Error('durable finalize runtime is unavailable')
+      }
+      return {
+        orchestrator: hookOrchestrator,
+        auditLog: hookAuditLog,
+        pluginHookRuntime,
+        durableFinalizeRuntime,
+      }
+    },
     recordTransition: (input: RuntimeTransitionInput) =>
       taskInspectorActivityRuntime?.recordTransition(input),
-    runTaskMutation: <T>(
-      taskIds: readonly string[],
-      operation: () => Promise<T>
-    ) =>
+    runTaskMutation: (taskIds, operation) =>
       taskInspectorActivityRuntime
         ? taskInspectorActivityRuntime.runTaskMutation(taskIds, operation)
         : operation(),
     log,
     finalNamePicker,
-    commitFinalizedArtifact: async (input: FinalizeArtifactCommitRequest) => {
-      if (!durableFinalizeRuntime) {
-        throw new Error('durable finalize runtime is unavailable')
-      }
-      const post =
-        input.occurrence?.type === 'terminal' && pluginHookRuntime
-          ? await pluginHookRuntime.prepareTerminal(
-              input.task,
-              input.occurrence
-            )
-          : { postDeliveries: [], beforeCommit: () => undefined }
-      await durableFinalizeRuntime.commit({
-        ...input,
-        postDeliveries: post.postDeliveries,
-        beforeCommit: post.beforeCommit,
-      })
-    },
-  }
+    // 兼容符号链接保存目录（如 macOS 将 ~/Downloads 软链至外置盘）的存量任务落盘
+    normalizeCommitRequest: canonicalizeFinalizeCommitRequest,
+  })()
 }
 
 // ─── Engine Start & Session Restore ─────────────────────
@@ -1211,39 +1143,6 @@ async function startEngineAndRestore(
   // stale engine-scoped ledger rows FIRST (no replay source for an
   // EngineFailurePayload survives a boot — its incidentId is only unique
   // within the boot that produced it), THEN subscribe.
-  registerEngineFailureSubscriber({
-    motrixDb,
-    eventBus,
-    notificationCenter,
-    log,
-  })
-  registerEngineCompatibilitySubscriber({
-    eventBus,
-    notificationCenter,
-    log,
-  })
-
-  // ─── occurrence consumer registration ─────────────────
-  // F5: registered here, BEFORE supervisor.start() and its two early
-  // returns below. See the notificationCenter construction comment in
-  // initializeMainProcess (Phase 2) for the full must-reach ordering
-  // rationale.
-  occurrenceDispatcher.register('task-inspector-activity-timeline', (occ) =>
-    taskInspectorActivityRuntime?.recordOccurrence(occ)
-  )
-  const failureLogConsumer = createFailureLogConsumer(log)
-  occurrenceDispatcher.register(
-    failureLogConsumer.name,
-    failureLogConsumer.consume
-  )
-  const notificationConsumer = createNotificationOccurrenceConsumer({
-    center: notificationCenter,
-    getTaskName: (id) => taskManager.getById(id)?.name ?? null,
-  })
-  occurrenceDispatcher.register(
-    notificationConsumer.name,
-    notificationConsumer.consume
-  )
   dnsFallbackConsumer = createDnsFallbackConsumer({
     getDnsMode: () => settingsManager.get().engine.dnsMode,
     getTaskStatus: (id) => taskManager.getById(id)?.status ?? null,
@@ -1256,10 +1155,17 @@ async function startEngineAndRestore(
     notify: (input) => notificationCenter.notify(input),
     log: getLogger('dns-fallback'),
   })
-  occurrenceDispatcher.register(
-    dnsFallbackConsumer.name,
-    dnsFallbackConsumer.consume
-  )
+  registerCoreRuntimeSubscribers({
+    motrixDb,
+    eventBus,
+    notificationCenter,
+    occurrenceDispatcher,
+    taskManager,
+    log,
+    recordInspectorOccurrence: (occ) =>
+      taskInspectorActivityRuntime?.recordOccurrence(occ),
+    dnsFallbackConsumer,
+  })
 
   const pluginStartup = new PluginRuntimeStartupCoordinator()
   await pluginStartup.recoverFinalize(async () => {
@@ -1269,6 +1175,8 @@ async function startEngineAndRestore(
     await durableFinalizeRuntime.recoverAll()
   })
 
+  // Shutdown may have already stopped the engine while recovery was pending.
+  if (!mainProcessWork.isAccepting()) return
   try {
     await supervisor.start(platform.aria2BinaryPath)
   } catch (err) {
@@ -1292,8 +1200,33 @@ async function startEngineAndRestore(
   try {
     await appliedDownloadProxyPolicy.runWithSnapshot(
       async (_snapshot, lease) => {
-        await sessionManager.restore(lease.assertCurrent, (snapshot) =>
-          completedEngineTaskCleanup.observe(snapshot)
+        if (handoffJournal) {
+          const directories = createDownloadDirectories({
+            getSettings: () => settingsManager.getApp(),
+          })
+          for (const taskId of handoffJournal.pendingActivations()) {
+            try {
+              await activateDesktopHandoff(
+                handoffJournal,
+                motrixDb,
+                adapter,
+                taskId,
+                directories.resolveSelection
+              )
+            } catch {
+              log.warn(
+                { taskId },
+                'download handoff activation remains pending'
+              )
+            }
+          }
+        }
+        await legacyBtActivationService?.recover()
+        await legacyHttpActivationService?.recover()
+        await sessionManager.restore(
+          lease.assertCurrent,
+          (snapshot) => completedEngineTaskCleanup.observe(snapshot),
+          readHandoffActivationOwners(motrixDb)
         )
         await sessionManager.recoverLegacyTaskLost(lease.assertCurrent)
       }
@@ -1324,27 +1257,23 @@ async function startEngineAndRestore(
     // renderer observes a self-healed state as soon as updates start
     // flowing. See design spec §6.6.
     const finalizeDepsFactory = () => buildFinalizeDeps(adapter)
-    recoveryService = new TaskRecoveryServiceImpl({
-      taskManager: {
-        getAll: () => taskManager.getAll(),
-        set: (id: string, task: DownloadTask) => taskManager.set(id, task),
-        persist: persistTask,
-      },
+    recoveryService = createCoreRecoveryService({
+      canRecoverAutomatically: (task) =>
+        !portableProfile ||
+        task.errorDetailKey !== 'task.recovery.startup.portableExternalPath',
+      hasPendingFinalization: async (taskId) =>
+        (await durableFinalizeRuntime?.hasPendingFinalization(taskId)) ?? false,
+      taskManager,
+      persistTask,
       persistTaskWithOccurrence,
       occurrenceDispatcher,
       db: motrixDb,
-      adapter: {
-        listActiveAndWaiting: () => adapter.listActiveAndWaiting(),
-      },
-      fs: defaultRecoveryFs,
-      finalizeTask: (taskId) => finalizeTask(taskId, finalizeDepsFactory()),
+      adapter,
+      buildFinalizeDeps: finalizeDepsFactory,
       activityRecorder: requireTaskActivityService(),
       recordTransition: (input: RuntimeTransitionInput) =>
         taskInspectorActivityRuntime?.recordTransition(input),
-      runTaskMutation: <T>(
-        taskIds: readonly string[],
-        operation: () => Promise<T>
-      ) =>
+      runTaskMutation: (taskIds, operation) =>
         taskInspectorActivityRuntime
           ? taskInspectorActivityRuntime.runTaskMutation(taskIds, operation)
           : operation(),
@@ -1414,98 +1343,30 @@ async function startEngineAndRestore(
     // in-flight finalizes from a previous run are settled first and
     // we don't race a second finalize on the same task.
     pluginStartup.openProducers(() => {
-      adapter.onBtDownloadComplete((engineTaskId) => {
-        runShellAsyncWork('BT finalize', async () => {
-          const task = taskManager.getByEngineTaskId(engineTaskId)
-          if (!task) return
-          // Re-entry guard. After finalizeBt re-adds the seeding gid with
-          // `bt-seed-unverified=true`, aria2 marks every piece complete at
-          // add time and immediately re-fires onBtDownloadComplete for the
-          // brand-new gid. Without this guard, the handler runs finalizeBt
-          // again on the SAME motrix task — forceRemove(newGid),
-          // addTorrent → newer gid, which itself re-fires the event,
-          // ad infinitum. The chain only breaks when something throws
-          // (rename-to-self, FK violation in task_progress, etc.), and the
-          // last gid that survives the storm is the one that ends up
-          // seeding from upload_length=0 — explaining the user-reported
-          // "Completed → Seeding → Completed restart loop": each restart
-          // resumes the freshly-added survivor whose progress row has
-          // never accumulated any uploaded bytes.
-          //
-          // Sentinel "this task is past finalize":
-          //   • Renamed already (diskPath stripped of .motrix), AND
-          //   • Not currently in the middle of a finalize cycle
-          //     (status !== Finalizing && transitionPhase === Idle).
-          if (shouldSkipEngineCompletionFinalize(task)) {
-            log.debug(
-              {
-                taskId: task.id,
-                engineTaskId,
-                status: task.status,
-                transitionPhase: task.transitionPhase,
-              },
-              'skip finalize for already-finalized or in-flight BT task'
-            )
-            return
-          }
-          try {
-            await finalizeTask(task.id, finalizeDepsFactory())
-          } catch (err) {
-            log.error({ err, taskId: task.id }, 'finalizeTask failed (BT)')
-          }
-        })
+      const unsubs = bindEngineCompletionAndPolling({
+        adapter,
+        rpcClient,
+        pollingScheduler,
+        taskManager,
+        buildFinalizeDeps: finalizeDepsFactory,
+        runShellAsyncWork,
+        log,
+        handleLegacyHttpComplete: async (task) => {
+          if (!hasLegacyImport(task) || task.type !== TaskType.Http)
+            return false
+          await completedEngineTaskCleanup.observe({
+            ...task,
+            status: TaskStatus.Completed,
+          })
+          return true
+        },
       })
-
-      adapter.onDownloadComplete((engineTaskId) => {
-        runShellAsyncWork('HTTP finalize', async () => {
-          const task = taskManager.getByEngineTaskId(engineTaskId)
-          if (!task) return
-          // BT tasks emit `onDownloadComplete` again after seeding finishes;
-          // route only HTTP/FTP here. BT finalize runs via onBtDownloadComplete.
-          if (task.type !== TaskType.Http && task.type !== TaskType.Ftp) {
-            return
-          }
-          if (shouldSkipEngineCompletionFinalize(task)) return
-          try {
-            await finalizeTask(task.id, finalizeDepsFactory())
-          } catch (err) {
-            log.error({ err, taskId: task.id }, 'finalizeTask failed (HTTP)')
-          }
-        })
-      })
+      pollingNotificationUnsubscribers.push(...unsubs)
 
       sessionManager.startAutoSave(sessionSaveInterval * 1000)
-      // Gate the periodic save on engine activity. The scheduler derives
-      // active/idle from aria2 getGlobalStat.numActive and broadcasts it here;
-      // the save only flushes in-progress byte counts (which change only while
-      // active), so idle ⇒ stop rewriting the whole task history every interval.
       eventBus.on(Events.EngineActiveChanged, (active) => {
         sessionManager.setEngineActive(Boolean(active))
       })
-
-      pollingNotificationUnsubscribers.push(
-        rpcClient.onDownloadStart((event) => {
-          pollingScheduler.handleNotification('aria2.onDownloadStart', event)
-        }),
-        rpcClient.onDownloadPause((event) => {
-          pollingScheduler.handleNotification('aria2.onDownloadPause', event)
-        }),
-        rpcClient.onDownloadComplete((event) => {
-          pollingScheduler.handleNotification('aria2.onDownloadComplete', event)
-        }),
-        rpcClient.onDownloadStop((event) => {
-          pollingScheduler.handleNotification('aria2.onDownloadStop', event)
-        }),
-        rpcClient.onDownloadError((event) => {
-          pollingScheduler.handleNotification('aria2.onDownloadError', event)
-        }),
-        rpcClient.onBtDownloadComplete((event) => {
-          pollingScheduler.handleNotification(
-            'aria2.onBtDownloadComplete',
-            event
-          )
-        })
-      )
 
       pollingScheduler.start()
     })
@@ -1521,7 +1382,22 @@ async function initializeMainProcess(): Promise<void> {
   // Only the minimum work needed before the window can open:
   // settings (for window bounds/run mode) and WindowManager.
 
+  if (portableProfile) {
+    if (!app.hasSingleInstanceLock()) return
+    try {
+      await relocatePortableProfile(portableProfile, motrixDb.database)
+    } catch (error) {
+      throw new PortableProfileError('Portable startup recovery failed', {
+        cause: error,
+      })
+    }
+  }
   await settingsManager.load()
+  if (graphicsRuntime?.recovery.recoveredAtStartup) {
+    await settingsManager.update({ app: { hardwareAcceleration: false } })
+    graphicsRuntime.recovery.completeRecovery()
+  }
+  pluginHttpClient = new PluginHttpClient(() => settingsManager.getProxy())
   if (!mainProcessWork.isAccepting()) return
 
   let pluginLocaleTargets: {
@@ -1542,19 +1418,19 @@ async function initializeMainProcess(): Promise<void> {
       if (targets) {
         await targets.registry.setHostLanguageTransaction(locale, {
           beforeCommit: async () => {
-            await i18n.changeLanguage(locale)
+            await applyMainLocale(locale)
           },
           commitHostLocale: () => {
             targets.capabilityHost.setLocale(locale)
           },
           rollbackHostLocale: async (previousLanguage) => {
             targets.capabilityHost.setLocale(previousLanguage)
-            await i18n.changeLanguage(previousLanguage)
+            await applyMainLocale(previousLanguage)
           },
           shouldCommit: isCurrent,
         })
       } else {
-        await i18n.changeLanguage(locale)
+        await applyMainLocale(locale)
       }
       if (!isCurrent()) return
       localeContextStore?.merge({ locale })
@@ -1624,7 +1500,58 @@ async function initializeMainProcess(): Promise<void> {
   const gate = new DisclaimerGate({ settings: settingsManager })
   pendingDisclaimerGate = gate.isAccepted() ? null : gate
   const liquidGlass = new LiquidGlassController({ settingsManager })
+  rendererRecovery = createRendererRecoveryRuntime({
+    windows: () => windowManager,
+    logDirectory: logDir,
+    isMagnetSelectionPending: (taskId) =>
+      taskManager.getById(taskId)?.status === TaskStatus.MetadataReady,
+  })
+  const magnetSelections = new MagnetSelectionQueue({
+    canOpen: () =>
+      mainProcessWork.isAccepting() &&
+      gate.isAccepted() &&
+      !rendererRecovery?.supervisor.isWindowOpen('add-task'),
+    isPending: (id) =>
+      taskManager.getById(id)?.status === TaskStatus.MetadataReady,
+    read: async (id) => magnetTracker?.getFileSelection(id),
+    show: (selection) => {
+      windowManager.show('add-task')
+      rendererRecovery?.intents.deliver(
+        'add-task',
+        Events.MagnetFileSelection,
+        selection,
+        () => selection
+      )
+    },
+    onReadError: (taskId, error) =>
+      log.warn({ taskId, error }, 'Could not reopen queued magnet selection'),
+  })
   windowManager = new WindowManager({
+    lifecycle: rendererRecovery.supervisor,
+    canPrewarm: () => rendererRecovery?.supervisor.canPrewarm ?? true,
+    deliverAddTask: (options) => {
+      rendererRecovery?.intents.deliver(
+        'add-task',
+        Events.SetAddTaskMode,
+        options
+      )
+    },
+    onUserDismiss: (id) => {
+      rendererRecovery?.intents.clear(id)
+      rendererRecovery?.submissions.dismiss(id)
+      if (id === 'add-task') {
+        protocolManager.resetDialogState()
+        magnetSelections.dismiss()
+        // Let closeAndRecycle finish prewarming and handing focus back to main.
+        setImmediate(() =>
+          runShellAsyncWork('queued magnet selection', () =>
+            magnetSelections.openNext()
+          )
+        )
+      }
+      if (id === 'onboarding' && !gate.isAccepted())
+        requestForcedQuit('onboarding-window-closed')
+    },
     settingsManager,
     preloadPath: path.join(__dirname, '../preload/preload.cjs'),
     loadUrl: loadWindowUrl,
@@ -1634,6 +1561,9 @@ async function initializeMainProcess(): Promise<void> {
       !gate.isAccepted() && requested !== 'onboarding'
         ? 'onboarding'
         : requested,
+    // A query can be cancelled. Keep the engine available until Windows
+    // confirms session end or normal app shutdown begins.
+    onSessionEndQuery: () => quitController.markSessionEnding(),
     onSessionEnd: prepareForSessionEnd,
     retentionPolicy: {
       releaseMainOnDismiss: () => {
@@ -1647,16 +1577,29 @@ async function initializeMainProcess(): Promise<void> {
       prewarmAddTask: () => !settingsManager.getApp().lightweightMode,
     },
   })
-  // Apply the persisted theme before opening windows. Renderer-drawn Windows
-  // controls inherit the same theme through CSS without native overlay sync.
-  setupNativeThemeSync(eventBus, settingsManager)
+  // Apply the persisted theme before opening windows and keep native Linux
+  // caption symbols readable over the renderer's changing title-bar surface.
+  const nativeThemeSync = setupNativeThemeSync(
+    eventBus,
+    settingsManager,
+    (dark) => windowManager.updateWindowControlsTheme(dark)
+  )
+  app.once('will-quit', () => nativeThemeSync.destroy())
+  const systemAccentSync = setupSystemAccentColorSync(eventBus)
+  app.once('will-quit', () => systemAccentSync.destroy())
   // Install forwarding before the onboarding window becomes interactive.
   // SetDisclaimerLanguage persists before its asynchronous locale transaction
   // completes; an immediate AcceptDisclaimer can open the main window in that
   // interval. Early forwarding guarantees the eventual LocaleChanged reaches
   // either the onboarding window or the newly-opened main window (whose
   // preload buffers it until React subscribes).
-  setupEventForwarding(eventBus, windowManager)
+  setupEventForwarding(
+    eventBus,
+    windowManager,
+    (selection) => magnetSelections.offer(selection),
+    () => getHiddenNotificationKinds(settingsManager.getApp()),
+    rendererRecovery.intents
+  )
 
   // Subscribe before notification-center replay. Resolve task paths on click
   // so notifications follow any output moves made after download completion.
@@ -1672,7 +1615,7 @@ async function initializeMainProcess(): Promise<void> {
     getMainWindow: () => windowManager?.get('main') ?? null,
     showMainWindow: () => windowManager?.show('main'),
     getAppSettings: () => settingsManager.getApp(),
-    translate: i18n.t.bind(i18n),
+    translate: (key, params = {}) => i18n.t(key, params),
     getTaskStatus: (taskId) => taskManager.getById(taskId)?.status ?? null,
     navigateToTask,
     navigateToDownloads: () => {
@@ -1680,12 +1623,150 @@ async function initializeMainProcess(): Promise<void> {
       if (!win || win.isDestroyed()) return
       dispatchWhenReady(win, Events.NavigateTo, ALL_DOWNLOADS_ROUTE)
     },
-    revealTaskInFolder: (taskId) => revealNotificationTask({ taskId }),
+    revealTaskInFolder: async (taskId) => {
+      await revealNotificationTask({ taskId })
+    },
     log,
   })
 
   // OS logout/shutdown: skip the quit dialog so session end is never blocked.
   powerMonitor.on('shutdown', prepareForSessionEnd)
+  powerMonitor.on('resume', () => {
+    trackerManager?.notifyWake()
+    pluginHost?.notifySecurityWake()
+  })
+
+  const legacyBackupRoot = path.join(
+    platform.userDataDir,
+    'legacy-import-backups'
+  )
+  const getLegacyImportService = () => {
+    if (!gate.isAccepted())
+      throw new Error('legacyImport.errors.consentRequired')
+    if (!legacyImportService) {
+      motrixDb.init()
+      legacyImportService = new LegacyImportService({
+        db: motrixDb,
+        taskManager,
+        backupRoot: legacyBackupRoot,
+        isProcessRunning: legacyPidRunning,
+        publishTasks: publishTaskUpdateNow,
+      })
+    }
+    return legacyImportService
+  }
+  const legacyNavigation = new LegacyImportNavigation({
+    hasConsent: () => gate.isAccepted() && mainProcessWork.isAccepting(),
+    getService: getLegacyImportService,
+    roots: portableProfile ? () => [] : defaultLegacyRoots,
+    changed: () => {
+      const mainWindow = windowManager?.get('main')
+      if (mainWindow)
+        dispatchWhenReady(
+          mainWindow,
+          Events.LegacyImportNavigationChanged,
+          undefined
+        )
+    },
+  })
+  const navigateToMigration = () => {
+    const mainWindow = windowManager?.get('main')
+    if (mainWindow)
+      dispatchWhenReady(
+        mainWindow,
+        Events.NavigateTo,
+        LEGACY_MIGRATION_INVITATION_ROUTE
+      )
+  }
+  const finishLegacyChoice = () => {
+    legacyNavigation.finishInvitation()
+  }
+  const getLegacyBtActivationService = () => {
+    if (!legacyBtActivationService) {
+      getLegacyImportService()
+      legacyBtActivationService = new LegacyBtActivationService({
+        db: motrixDb,
+        taskManager,
+        adapter,
+        backupRoot: legacyBackupRoot,
+        isProcessRunning: legacyPidRunning,
+        publishTasks: publishTaskUpdateNow,
+        runTaskMutation: (taskIds, operation) =>
+          taskInspectorActivityRuntime
+            ? taskInspectorActivityRuntime.runTaskMutation(taskIds, operation)
+            : operation(),
+        runExclusivePersistence: (operation) =>
+          sessionManager
+            ? sessionManager.runExclusivePersistence(operation)
+            : Promise.resolve().then(operation),
+      })
+    }
+    return legacyBtActivationService
+  }
+  const getLegacyHttpActivationService = () => {
+    if (!legacyHttpActivationService) {
+      getLegacyImportService()
+      legacyHttpActivationService = new LegacyHttpActivationService({
+        proxyPolicy: appliedDownloadProxyPolicy,
+        db: motrixDb,
+        taskManager,
+        adapter,
+        backupRoot: legacyBackupRoot,
+        isProcessRunning: legacyPidRunning,
+        publishTasks: publishTaskUpdateNow,
+        runTaskMutation: (taskIds, operation) =>
+          taskInspectorActivityRuntime
+            ? taskInspectorActivityRuntime.runTaskMutation(taskIds, operation)
+            : operation(),
+        runExclusivePersistence: (operation) =>
+          sessionManager
+            ? sessionManager.runExclusivePersistence(operation)
+            : Promise.resolve().then(operation),
+      })
+    }
+    return legacyHttpActivationService
+  }
+  const disposeLegacyImportIpc = registerLegacyImportIpc({
+    getActivationService: getLegacyBtActivationService,
+    getHttpActivationService: getLegacyHttpActivationService,
+    getService: getLegacyImportService,
+    hasConsent: () => gate.isAccepted() && mainProcessWork.isAccepting(),
+    getTask: (taskId) => taskManager.getById(taskId),
+    backupRoot: legacyBackupRoot,
+    finishInvitation: finishLegacyChoice,
+    getNavigationState: () => legacyNavigation.getState(),
+    onSourceDetected: () => legacyNavigation.sourceDetected(),
+    waitForTasksReady: () => mainProcessWork.waitForStartup(),
+    runAcceptedMutation: (operation) => mainProcessWork.run(operation),
+  })
+  const beginLegacyInvitation = (): void => {
+    runShellAsyncWork('legacy-import-discovery', async () => {
+      await legacyNavigation.detect()
+      if (
+        !legacyNavigation.getState().invitationPending ||
+        !gate.isAccepted() ||
+        !mainProcessWork.isAccepting()
+      )
+        return
+      legacyNavigation.finishInvitation()
+      windowManager?.open('main', { show: true })
+      navigateToMigration()
+    })
+  }
+  const disposeDisclaimerIpc = registerDisclaimerIpc({
+    gate,
+    onAccepted: beginLegacyInvitation,
+    getResolvedLanguage: () => resolvedApplicationLocale,
+    applyLocale: (language) => enqueueLocaleUpdate(language, true),
+    settings: settingsManager,
+    windowManager,
+    canContinue: () => mainProcessWork.isAccepting(),
+    quitApp: () => requestForcedQuit('disclaimer-declined'),
+  })
+  disposeIpcIngress = () => {
+    disposeDisclaimerIpc()
+    disposeLegacyImportIpc()
+  }
 
   if (gate.isAccepted()) {
     const runMode = settingsManager.getApp().runMode
@@ -1700,36 +1781,22 @@ async function initializeMainProcess(): Promise<void> {
       runMode,
       releaseWhenHidden: backgroundPolicy.releaseMainWindowWhenHidden,
     })
-    if (mainWindowPlan.create) {
+    if (mainWindowPlan.create)
       windowManager.open('main', { show: mainWindowPlan.show })
-    }
+    launcher.markWindowReady()
+    beginLegacyInvitation()
   } else {
-    const disposeDisclaimerIpc = registerDisclaimerIpc({
-      gate,
-      settings: settingsManager,
-      windowManager,
-      canContinue: () => mainProcessWork.isAccepting(),
-      quitApp: () => requestForcedQuit('disclaimer-declined'),
-    })
-    disposeIpcIngress = disposeDisclaimerIpc
+    windowManager.open('onboarding')
 
-    const onboardingWindow = windowManager.open('onboarding')
-    onboardingWindow.once('closed', () => {
-      if (!gate.isAccepted()) {
-        requestForcedQuit('disclaimer-window-closed')
-      }
-    })
-
-    const decision = await gate.waitForDecision()
-    disposeDisclaimerIpc()
-    if (disposeIpcIngress === disposeDisclaimerIpc) {
-      disposeIpcIngress = null
-    }
-    if (pendingDisclaimerGate === gate) {
-      pendingDisclaimerGate = null
-    }
-    if (decision !== 'accepted' || !mainProcessWork.isAccepting()) return
+    // A second launch must also be able to restore a minimized onboarding
+    // window while download ingress is still waiting for legal acceptance.
+    launcher.markWindowReady()
   }
+  const decision = await gate.waitForDecision()
+  if (decision !== 'accepted' || !mainProcessWork.isAccepting()) return
+  if (!mainProcessWork.isAccepting()) return
+  disposeDisclaimerIpc()
+  if (pendingDisclaimerGate === gate) pendingDisclaimerGate = null
 
   if (!mainProcessWork.isAccepting()) return
   syncAutoLaunch(settingsManager.getApp().launchAtStartup)
@@ -1748,7 +1815,19 @@ async function initializeMainProcess(): Promise<void> {
   // The renderer needs time to load JS bundles and render React.
   // Use that window to set up IPC handlers and core services.
 
-  rpcClient = new Aria2RpcClient(transport, protocol, engineSettings.rpcSecret)
+  const networkMonitor = new NetworkMonitor()
+  rpcClient = new Aria2RpcClient(
+    transport,
+    protocol,
+    engineSettings.rpcSecret,
+    // Route metrics can change on Windows while all interfaces stay up.
+    () =>
+      dnsNetworkSignature(
+        process.platform === 'win32'
+          ? networkMonitor.snapshot().hash
+          : undefined
+      )
+  )
   aria2Adapter = new Aria2Adapter(rpcClient, undefined, () =>
     settingsManager.getEngine()
   )
@@ -1791,7 +1870,36 @@ async function initializeMainProcess(): Promise<void> {
     }
   )
 
-  motrixDb.init()
+  if (!legacyImportService) motrixDb.init()
+  try {
+    const override = process.env.MOTRIX_DOWNLOAD_HANDOFF
+    const enabled = override === undefined || override === '1'
+    if (
+      enabled ||
+      motrixDb.database
+        .prepare(
+          "SELECT 1 FROM sqlite_master WHERE type='table' AND name='handoff_instance'"
+        )
+        .get()
+    ) {
+      handoffJournal = new DownloadHandoffJournal(
+        motrixDb,
+        await LibsodiumSecretStore.create({
+          userDataDir: platform.userDataDir,
+        }),
+        () => enabled
+      )
+    }
+  } catch {
+    log.warn('download handoff ledger unavailable')
+  }
+  getLegacyBtActivationService()
+  getLegacyHttpActivationService()
+  legacyImportService?.setPersistenceLane((operation) =>
+    sessionManager
+      ? sessionManager.runExclusivePersistence(operation)
+      : Promise.resolve().then(operation)
+  )
   await mediaMetaStore
     .pruneOrphans(motrixDb.getAllTasks().map(({ task }) => task.motrixId))
     .catch((err) => log.warn({ err }, 'Media metadata recovery failed'))
@@ -1847,7 +1955,13 @@ async function initializeMainProcess(): Promise<void> {
   // manifest resolution.
   const overlayDir = path.join(platform.userDataDir, 'builtin-updates')
   const devPath = process.env.MOTRIX_PLUGIN_DEV_PATH
+  const pluginSecurity = new PluginSecurityService({
+    fetchImpl: pluginHttpClient.fetch,
+    cachePath: path.join(platform.userDataDir, 'plugin-security.json'),
+  })
+  await pluginSecurity.initialize()
   const pluginRegistry = new PluginRegistry({
+    security: pluginSecurity,
     pluginsDir,
     builtinDir,
     overlayDir,
@@ -1865,14 +1979,7 @@ async function initializeMainProcess(): Promise<void> {
     userDataDir: app.getPath('userData'),
     pluginsDir,
     settingsManager,
-    // TODO Task 22: wire settingsManager.snapshot()?.plugins?.[pluginId] ?? {}
-    configReader: (_pluginId) => ({}),
-    // TODO Plan F: derive from manifest contributes.configuration schema
-    secretFieldsFor: (_pluginId) => new Set(),
-    manifestCommandIdsFor: (pluginId) => {
-      const cmds = pluginRegistry.get(pluginId)?.manifest.contributes.commands
-      return new Set(cmds?.map((c) => c.id) ?? [])
-    },
+    manifestFor: (pluginId) => pluginRegistry.get(pluginId)?.manifest,
     localeSnapshotFor: (pluginId) =>
       pluginRegistry.getLocaleDictionaries(pluginId),
   })
@@ -1894,8 +2001,15 @@ async function initializeMainProcess(): Promise<void> {
     userDataDir: app.getPath('userData'),
   })
   const detectPluginFfmpeg = async () =>
-    projectActiveToLegacy(await detectElectronFfmpeg())
+    projectActiveToLegacy(
+      await pluginCapHost.ffmpeg.refreshDetection(detectElectronFfmpeg)
+    )
   const activePluginHost = new PluginHost({
+    security: pluginSecurity,
+    onSecurityChanged: () => {
+      eventBus.emit(Events.PluginSecurityChanged)
+      eventBus.emit(Events.ContributionIndexChanged)
+    },
     registry: pluginRegistry,
     stateStore: pluginStateStore,
     capabilityHost: pluginCapHost,
@@ -1962,6 +2076,7 @@ async function initializeMainProcess(): Promise<void> {
   }
 
   const pluginInstaller = new PluginInstaller({
+    security: pluginSecurity,
     pluginsDir,
     registry: pluginRegistry,
     stateStore: pluginStateStore,
@@ -1975,7 +2090,9 @@ async function initializeMainProcess(): Promise<void> {
   // here so SessionManager.restore() can skip aria2-restored segment downloads
   // (phantom-task guard); the bridge bootstrap reuses the same value for the
   // coordinator's tmpRoot and the poll loop's suppression.
-  const mediaTmpDir = path.join(app.getPath('temp'), 'motrix-media')
+  const mediaTmpDir = portableProfile
+    ? path.join(portableProfile.workDir, 'media')
+    : path.join(app.getPath('temp'), 'motrix-media')
   mediaTmpRoot = mediaTmpDir
   sessionManager = new SessionManager(
     taskManager,
@@ -2003,13 +2120,28 @@ async function initializeMainProcess(): Promise<void> {
     dispatch: (occurrence) => occurrenceDispatcher.dispatch(occurrence),
     prepareFiles: (task) =>
       syncTaskFilesIfIncomplete(task.id, task.engineTaskId),
+    // Cleanup owns the mutation lock across its exact-owner check and retry.
+    finalizeLegacyHttp: (taskId) =>
+      finalizeTask(taskId, {
+        ...buildFinalizeDeps(adapter),
+        runTaskMutation: undefined,
+      }),
     runTaskMutation: (ids, operation) =>
       activeTaskInspectorActivityRuntime.runTaskMutation(ids, operation),
     log,
   })
+  supervisor.setSessionRecoveryStore(
+    sessionManager.getEngineSessionRecoveryStore()
+  )
   supervisor.setStartupGuard(
     new CompletedTaskStartupGuard({
       completedGids: () => sessionManager.getCompletedDirectEngineTaskIds(),
+      heldGids: () =>
+        new Set(
+          motrixDb
+            .getAllTasks()
+            .flatMap((pair) => [...getLegacyQuarantinedGids(pair)])
+        ),
       rpc: rpcClient,
       removeResult: (gid) => adapter.removeDownloadResult(gid),
     })
@@ -2018,6 +2150,7 @@ async function initializeMainProcess(): Promise<void> {
     sessionManager.purgeEphemeralMediaRows()
   )
   const pluginRuntime = await createPluginRuntime({
+    getTask: (id) => taskManager.getById(id),
     activation: pluginActivation,
     registry: pluginRegistry,
     grants: pluginGrants,
@@ -2065,15 +2198,18 @@ async function initializeMainProcess(): Promise<void> {
       transferStats?.record(stats)
       eventBus.emit(Events.StatsUpdated, stats)
     },
-    handlePolledTasks
+    createMainPolledTasksHandler()
   )
 
   const natStack = createNatManager({
+    networkMonitor,
     eventBus,
     settingsManager,
     isEngineReady: () => supervisor.getState() === EngineState.Ready,
   })
   natManager = natStack.manager
+  stopNatDiagnostics = natStack.stopDiagnostics
+  natStack.startDiagnostics()
   log.info('NatManager constructed')
 
   const startupGeoipManager = new GeoIPManager({
@@ -2122,6 +2258,10 @@ async function initializeMainProcess(): Promise<void> {
       runExclusivePersistence: (operation) =>
         sessionManager.runExclusivePersistence(operation),
       torrentMetaDir: path.join(platform.userDataDir, 'torrents'),
+      metadataWorkDir: portableProfile?.workDir,
+      canRestoreTask: (task) =>
+        !portableProfile ||
+        task.errorDetailKey !== 'task.recovery.startup.portableExternalPath',
       occurrenceDispatcher,
     }
   )
@@ -2147,14 +2287,16 @@ async function initializeMainProcess(): Promise<void> {
         onQuitAndInstall: () => app.quit(),
       })
     : null
-  const updateBackend = developmentUpdateSimulator ?? autoUpdater
   const updatesSupported =
-    updateSimulatorEnabled ||
-    isElectronSelfUpdateSupported({
-      hasUpdateMetadata,
-      isPackaged: app.isPackaged,
-      snapEnvironment: settingsSnapEnvironment,
-    })
+    !distributionContext.isWindowsPackage &&
+    (Boolean(portableProfile) ||
+      updateSimulatorEnabled ||
+      isElectronSelfUpdateSupported({
+        hasUpdateMetadata,
+        isPackaged: app.isPackaged,
+        isWindowsPackage: distributionContext.isWindowsPackage,
+        isSnap: settingsSnapEnvironment !== null,
+      }))
   if (developmentUpdateSimulator) {
     log.info('development update simulator enabled')
     registerUpdateQuitPreparation({
@@ -2164,13 +2306,34 @@ async function initializeMainProcess(): Promise<void> {
     })
   }
   if (!mainProcessWork.isAccepting()) return
-  const updateManager = new UpdateManager({
+  const updateManager = await createAppUpdateService({
     eventBus,
-    updater: updateBackend,
     currentVersion: app.getVersion(),
     channel: settingsManager.getApp().updateChannel,
+    isWindowsPackage: distributionContext.isWindowsPackage,
     supported: updatesSupported,
+    getInstallBlockReason: () =>
+      portableProfile
+        ? 'portable'
+        : getMacUpdateInstallBlockReason({
+            platform: process.platform,
+            isPackaged: app.isPackaged,
+            execPath: process.execPath,
+            temporaryDirectory: app.getPath('temp'),
+          }),
+    loadUpdater: async () => {
+      if (developmentUpdateSimulator) return developmentUpdateSimulator
+      const updater = (await import('electron-updater')).default.autoUpdater
+      if (portableProfile)
+        updater.setFeedURL({
+          provider: 'generic',
+          url: 'https://dl.motrix.app/releases/',
+        })
+      return updater
+    },
+    getManagedMessage: () => i18n.t('settings.about.update.managedDescription'),
   })
+  if (!mainProcessWork.isAccepting()) return
 
   const trackerStorePath = path.join(platform.userDataDir, 'tracker.json')
   const trackerStore = new TrackerStore(trackerStorePath)
@@ -2184,6 +2347,8 @@ async function initializeMainProcess(): Promise<void> {
     trackerProber,
     trackerStore,
     {
+      runTaskMutation: (taskIds, operation) =>
+        activeTaskInspectorActivityRuntime.runTaskMutation(taskIds, operation),
       pauseTask: (taskId) =>
         pauseTaskAction(taskId, {
           taskManager,
@@ -2225,6 +2390,11 @@ async function initializeMainProcess(): Promise<void> {
     },
     (settings) => proxyBridge.resolveForFetch(settings)
   )
+  trackerManager.configureTaskTracking(
+    adapter,
+    taskManager,
+    new TaskTrackerRepository(motrixDb.database)
+  )
 
   const proxyApplier = createMainProxyApplier(
     supervisor,
@@ -2261,6 +2431,7 @@ async function initializeMainProcess(): Promise<void> {
   const keybindingRegistry = new KeybindingRegistry()
 
   const commandDeps: CommandDeps = {
+    recoverInterface: () => rendererRecovery?.recoverFocused(),
     taskManager,
     settingsManager,
     adapter,
@@ -2315,6 +2486,69 @@ async function initializeMainProcess(): Promise<void> {
   menuManager.install()
 
   const nativeMessagingInstaller = createNativeMessagingInstaller()
+  // yt-dlp backed media resolver, shared by the bridge (extension submit
+  // path) and the desktop Add-Task path so both reuse one cached binary
+  // probe. `isMuxAvailable` reads the bridge lazily: a two-stream resolution
+  // is only offered when the mux pipeline can run it, otherwise yt-dlp is
+  // asked for a single progressive stream that needs no FFmpeg mux.
+  const ytdlpInstallation = createYtdlpInstallation(
+    platform.userDataDir,
+    (status) => {
+      eventBus.emit(Events.YtdlpInstallStatusChanged, status)
+      if (status.phase === 'installed') eventBus.emit(Events.MediaToolsChanged)
+    }
+  )
+  const ffmpegBinariesDir = path.join(platform.userDataDir, 'binaries')
+  // Resolve the configured/user-provided FFmpeg path without executing it.
+  // Running `ffmpeg -version` here would trigger Gatekeeper for quarantined
+  // user binaries during app startup, before any media task needs FFmpeg.
+  const resolveFfmpegLocation = () =>
+    locateFfmpeg(
+      {
+        manualPath: settingsManager.getMedia().ffmpegBinaryPath,
+        userDataBinariesDir: ffmpegBinariesDir,
+        platform: process.platform,
+        envPath: resolveElectronFfmpegEnvPath(),
+      },
+      (candidate) => resolveVerifiedFfmpeg(platform.userDataDir, candidate)
+    )
+  const segmentAria2Client = new Aria2SegmentClient(
+    rpcClient,
+    adapter,
+    () => settingsManager.get().engine.performanceProfile
+  )
+  segmentClient = segmentAria2Client
+  const transfers = createPageTransfers({
+    taskManager,
+    activityRecorder: activeTaskActivityService,
+    mediaMetaStore,
+    eventBus,
+    publishTaskUpdate,
+    publishTaskUpdateNow,
+    segmentAria2: segmentAria2Client,
+    tmpRoot: mediaTmpDir,
+    resolveFfmpegBinaryPath: async () =>
+      (await resolveFfmpegLocation()).binaryPath,
+    pickName: (dir, name) => finalNamePicker.pick(dir, name),
+    persist: persistTask,
+    persistTaskWithOccurrence,
+    occurrenceDispatcher,
+    parentTaskCreated: (task, persist) =>
+      activeTaskInspectorActivityRuntime.parentTaskCreated(task, persist),
+    recordTransition: (input) =>
+      activeTaskInspectorActivityRuntime.recordTransition(input),
+    runTaskMutation: (ids, fn) =>
+      activeTaskInspectorActivityRuntime.runTaskMutation(ids, fn),
+  })
+  pageTransfers = transfers
+  const shellYtdlpResolver = createShellYtdlpResolver({
+    installation: ytdlpInstallation,
+    getMediaSettings: () => settingsManager.getMedia(),
+    getProxySettings: () => settingsManager.getProxy(),
+    isMuxAvailable: () => transfers.mux.isAvailable(),
+  })
+  const ytdlpResolveMedia: MediaResolver = (url, cookieHeader, options) =>
+    shellYtdlpResolver.resolve(url, cookieHeader, options)
   const createBridgeRuntime = async () => {
     const bridgeReAddDeps = {
       taskManager,
@@ -2353,6 +2587,7 @@ async function initializeMainProcess(): Promise<void> {
       eventBus,
       publishTaskUpdate,
       activityRecorder: activeTaskActivityService,
+      prepareSaveDir: canonicalizeSaveDir,
       persistTask,
       persistTaskWithPluginMetadata:
         pluginRuntime.persistTaskWithPluginMetadata,
@@ -2379,7 +2614,7 @@ async function initializeMainProcess(): Promise<void> {
       // the second wait, a submit racing restore() gets clobbered by its
       // clear() + orphan re-adopt (see mainProcessWork.waitForStartup()).
       waitForEngineReady: async () => {
-        await supervisor.waitUntilReady(ENGINE_READY_TIMEOUT_MS)
+        await supervisor.waitUntilReady()
         await mainProcessWork.waitForStartup()
       },
       assertEngineReady: () => supervisor.assertReady(),
@@ -2390,6 +2625,7 @@ async function initializeMainProcess(): Promise<void> {
     // from the extension download/cancel closure below (which is always
     // deleteWithFiles:false). Shares the full RemoveTaskDeps bundle.
     const removeTaskDeps = {
+      discardMediaSelection: (id: string) => selections.discardTask(id),
       taskManager,
       adapter,
       log,
@@ -2405,8 +2641,7 @@ async function initializeMainProcess(): Promise<void> {
       // Media task removal must tear down the coordinator run (segment
       // downloaders + ffmpeg), or removing the row orphans them. Lazy over
       // bridgeManager.current — the coordinator lives in the bridge runtime.
-      cancelMedia: (taskId: string) =>
-        bridgeManager?.current?.cancelMedia(taskId) ?? Promise.resolve(),
+      cancelMedia: (taskId: string) => transfers.coordinator.cancel(taskId),
       deleteParentTasks: (
         taskIds: readonly string[],
         deleteParents: () => void | Promise<void>
@@ -2425,6 +2660,10 @@ async function initializeMainProcess(): Promise<void> {
     // control-plane. getMediaSegmentGids is lazy over bridgeManager.current
     // (same as the IPC command path in commands.ts).
     const mediaActionDeps = {
+      onPauseRequested: (taskId: string) =>
+        trackerManager?.noteTaskControl(taskId, true),
+      onResumeRequested: (taskId: string) =>
+        trackerManager?.noteTaskControl(taskId, false),
       taskManager,
       adapter,
       eventBus,
@@ -2440,26 +2679,10 @@ async function initializeMainProcess(): Promise<void> {
       ) =>
         activeTaskInspectorActivityRuntime.runTaskMutation(taskIds, operation),
       getMediaSegmentGids: (id: string) =>
-        bridgeManager?.current?.getMediaSegmentGids(id) ?? [],
+        transfers.coordinator.getActiveSegmentGids(id),
       publishTaskUpdate,
       publishTaskUpdateNow,
     }
-    const ffmpegBinariesDir = path.join(platform.userDataDir, 'binaries')
-    // Resolve the configured/user-provided FFmpeg path without executing it.
-    // Running `ffmpeg -version` here would trigger Gatekeeper for quarantined
-    // user binaries during app startup, before any media task needs FFmpeg.
-    const resolveFfmpegLocation = () =>
-      locateFfmpeg(
-        {
-          manualPath: settingsManager.getMedia().ffmpegBinaryPath,
-          userDataBinariesDir: ffmpegBinariesDir,
-          platform: process.platform,
-          envPath: resolveElectronFfmpegEnvPath(),
-        },
-        (candidate) => resolveExecutable(candidate, process.env)
-      )
-    const segmentAria2Client = new Aria2SegmentClient(rpcClient, adapter)
-    segmentClient = segmentAria2Client
     const revealInFolder = createRevealInFolderHandler({
       shell,
       getTask: (taskId) => taskManager.getById(taskId),
@@ -2471,8 +2694,29 @@ async function initializeMainProcess(): Promise<void> {
     }
     // mediaTmpDir / mediaTmpRoot were computed once at bootstrap (above) so
     // SessionManager.restore() and the poll loop share the exact same root.
+    const downloadDirectories = createDownloadDirectories({
+      getSettings: () => settingsManager.getApp(),
+    })
+    const pairedTaskDeps = {
+      ...createTaskDeps,
+      ...createPairedDownloadPolicy(
+        () => settingsManager.getApp().defaultSaveDir
+      ),
+    }
     return bootstrapBridge({
+      ...(handoffJournal
+        ? {
+            extensionHandoff: desktopDownloadHandoff(
+              handoffJournal,
+              motrixDb,
+              sessionManager,
+              createTaskDeps
+            ),
+          }
+        : {}),
       mediaMetaStore,
+      ytdlpResolveMedia,
+      ytdlpListFormats: shellYtdlpResolver.listFormats,
       getMainWindow: () => windowManager?.get('main') ?? null,
       motrixVersion: app.getVersion(),
       ffmpegAvailable: async () => (await resolveFfmpegLocation()).available,
@@ -2505,7 +2749,14 @@ async function initializeMainProcess(): Promise<void> {
         settingsManager.getApp().magnetFileSelection,
       finalNamePicker,
       getDefaultSaveDir: () => settingsManager.getApp().defaultSaveDir,
+      resolveSaveDir: downloadDirectories.resolveSelection,
+      recordDirectory: (path) =>
+        settingsManager.mutateDirectoryPreferences({
+          action: 'recordRecent',
+          path,
+        }),
       readHandlerDeps: {
+        getDownloadDirectories: downloadDirectories.list,
         taskManager,
         statsAggregator,
         supervisor,
@@ -2517,10 +2768,16 @@ async function initializeMainProcess(): Promise<void> {
           resumeTaskAction(taskId, mediaActionDeps),
         removeTask: (taskId: string, { deleteFiles }) =>
           removeTask(taskId, { deleteWithFiles: deleteFiles }, removeTaskDeps),
-        createTask: (req) => handleCreateTask(req, createTaskDeps),
+        createTask: (req, credential) =>
+          handleCreateTask(
+            req,
+            credential === 'local' ? createTaskDeps : pairedTaskDeps
+          ),
         parseTorrentFileCount: async (base64: string) =>
           (await torrentParser.parse(base64)).files.length,
-        revealTask: (taskId) => revealInFolder({ taskId }),
+        revealTask: async (taskId) => {
+          await revealInFolder({ taskId })
+        },
       },
       ffmpegBinaryPath: null,
       resolveFfmpegBinaryPath: async () =>
@@ -2530,6 +2787,7 @@ async function initializeMainProcess(): Promise<void> {
       taskManager,
       segmentAria2: segmentAria2Client,
       tmpRoot: mediaTmpDir,
+      sharedMedia: transfers,
       // Media completion durable-save (the coordinator's persist hook) —
       // media tasks bypass the poll loop's transition saves entirely.
       persistTask,
@@ -2552,14 +2810,22 @@ async function initializeMainProcess(): Promise<void> {
   }
   bridgeManager = new BridgeManager(
     createBridgeRuntime,
-    () => nativeMessagingInstaller.unregister(),
+    () =>
+      portableProfile
+        ? Promise.resolve()
+        : nativeMessagingInstaller.unregister(),
     !nativeMessagingInstaller.preserveOnStartupFailure
   )
 
+  await activePluginHost.enforceSecurityPolicy()
+  pluginSecurity.start()
   const registryClient = new RegistryClient({
+    fetchImpl: pluginHttpClient.fetch,
     cachePath: path.join(platform.userDataDir, REGISTRY_CACHE_FILENAME),
   })
   const builtinUpdater = new BuiltinUpdater({
+    fetchImpl: pluginHttpClient.fetch,
+    security: pluginSecurity,
     overlayDir,
     hostVersion: app.getVersion(),
   })
@@ -2611,11 +2877,12 @@ async function initializeMainProcess(): Promise<void> {
   notificationCenter = new NotificationCenter({
     store: motrixDb,
     emit: eventBus.emit.bind(eventBus),
+    getHiddenKinds: () => getHiddenNotificationKinds(settingsManager.getApp()),
     log,
   })
   const disposeNotificationIpc = registerNotificationIpc({
     notificationCenter,
-    trackAsyncWork: (operation) => mainProcessWork.run(operation),
+    trackAsyncWork: (operation) => mainProcessWork.run(operation, false),
   })
 
   // The main window can mount before the full IPC ingress is ready. The
@@ -2627,7 +2894,47 @@ async function initializeMainProcess(): Promise<void> {
     trackAsyncWork: (operation) => mainProcessWork.run(operation),
   })
 
+  let createSelectedTask!: (
+    req: import('@shared/schemas/add-task').TaskCreateRequest
+  ) => Promise<import('@shared/schemas/add-task').TaskCreateCommandResult>
+  const selections = new MediaSelectionQueue({
+    records: new MediaSelectionRecords(
+      motrixDb,
+      taskManager,
+      publishTaskUpdate,
+      pluginCapHost.secrets
+    ),
+    events: eventBus,
+    userDataDir: platform.userDataDir,
+    tool: shellYtdlpResolver,
+    validateRoute: (proxy) => {
+      if (
+        proxy?.trim() &&
+        appliedDownloadProxyPolicy.snapshot()?.noProxy !== ''
+      )
+        throw new Error('proxy')
+    },
+    settings: () => settingsManager.getMedia(),
+    task: (id) => taskManager.getById(id),
+    directory: canonicalizeSaveDir,
+    create: (req) => createSelectedTask(req),
+    runTaskMutation: (ids, operation) =>
+      activeTaskInspectorActivityRuntime.runTaskMutation(ids, operation),
+    changed: () => eventBus.emit(Events.MediaSelectionChanged),
+  })
+  mediaSelections = selections
   const disposeCommandHandlers = registerCommandHandlers({
+    pageTransfers: transfers,
+    mediaSelections: selections,
+    bindMediaCreate: (fn) => {
+      createSelectedTask = fn
+    },
+    ytdlpInstaller: ytdlpInstallation.installer,
+    btStorageRuntime: pluginRuntime.finalize,
+    persistBtStorage: (task, source, target) =>
+      sessionManager.persistBtStorage(task, source, target),
+    rendererRecovery,
+    operationService: pluginRuntime.operations,
     mediaMetaStore,
     cliToolService,
     supervisor,
@@ -2635,10 +2942,10 @@ async function initializeMainProcess(): Promise<void> {
     bindTaskRetry: (fn) => {
       dnsFallbackRetry = fn
     },
-    recoverFinalization: async (taskId) => {
+    recoverFinalization: async (taskId, sha256) => {
       if (!recoveryService) throw new Error('Task recovery is not ready')
       try {
-        const report = await recoveryService.recoverTaskById(taskId)
+        const report = await recoveryService.recoverTaskById(taskId, sha256)
         if (report.errors.length > 0) throw new Error(report.errors[0].issue)
       } finally {
         publishTaskUpdateNow()
@@ -2646,6 +2953,7 @@ async function initializeMainProcess(): Promise<void> {
     },
     sessionManager,
     settingsManager,
+    applyLocale: (language) => enqueueLocaleUpdate(language, true),
     protocolManager,
     windowManager,
     natManager,
@@ -2681,6 +2989,7 @@ async function initializeMainProcess(): Promise<void> {
     hookOrchestrator,
     // biome-ignore lint/style/noNonNullAssertion: assigned just above in this block
     bridgeManager: bridgeManager!,
+    ytdlpResolveMedia,
     magnetTracker: activeMagnetTracker,
     activityRecorder: activeTaskActivityService,
     persistTask,
@@ -2701,11 +3010,18 @@ async function initializeMainProcess(): Promise<void> {
     publishTaskUpdate,
     publishTaskUpdateNow,
     registryClient,
+    pluginFetch: pluginHttpClient.fetch,
     hostVersion: app.getVersion(),
     builtinUpdater,
     overlayDir,
   })
   const disposeQueryHandlers = registerQueryHandlers({
+    ytdlpInstaller: ytdlpInstallation.installer,
+    detectYtdlp: () => {
+      shellYtdlpResolver.invalidate()
+      return shellYtdlpResolver.location()
+    },
+    getResolvedLanguage: () => resolvedApplicationLocale,
     mediaMetaStore,
     cliToolService,
     taskManager,
@@ -2716,12 +3032,13 @@ async function initializeMainProcess(): Promise<void> {
     taskSpeedHistoryStore,
     taskInspectorActivityRuntime: activeTaskInspectorActivityQuery,
     waitForTasksReady: () => mainProcessWork.waitForStartup(),
-    trackAsyncWork: (operation) => mainProcessWork.run(operation),
+    trackAsyncWork: (operation) => mainProcessWork.run(operation, false),
     supervisor,
     settingsManager,
     natManager,
     trackerManager,
     engineAdapter: adapter,
+    appliedDownloadProxyPolicy,
     motrixDatabase: motrixDb,
     geoipManager,
     pluginRegistry,
@@ -2734,7 +3051,44 @@ async function initializeMainProcess(): Promise<void> {
     speedLimitController,
     updateManager,
   })
+  const disposeDownloadProgress = setupDownloadProgress({
+    eventBus,
+    getTasks: () => taskManager.getAll(),
+    isEnabled: () => settingsManager.getApp().showDownloadProgress,
+    setTaskbarProgress: (progress) =>
+      windowManager.setTaskbarProgress(progress),
+  })
+  const disposeCompletionShutdown = setupCompletionShutdown({
+    getMainWindow: () => windowManager.get('main') ?? null,
+    showMainWindow: () => windowManager.show('main'),
+    eventBus,
+    getTasks: () => taskManager.getAll(),
+    isReady: () =>
+      mainProcessWork.isAccepting() &&
+      supervisor.getState() === EngineState.Ready &&
+      rpcClient.isConnected(),
+    waitForReady: () => mainProcessWork.waitForStartup(),
+    prepare: () => mainProcessWork.prepareForPowerAction(),
+    save: async () => {
+      // Check the engine too: an in-flight or external add may not yet have a parent row.
+      const stats = await adapter.getGlobalStats()
+      const seeding = taskManager
+        .getAll()
+        .filter((task) => task.status === TaskStatus.Seeding).length
+      if (stats.waitingTasks > 0 || stats.activeTasks > seeding)
+        throw new Error('Engine still has unfinished downloads')
+      await sessionManager.save()
+    },
+    broadcast: (state) =>
+      windowManager.broadcast(Events.CompletionShutdownChanged, state),
+    translate: (key, params = {}) => i18n.t(key, params),
+    logError: (err) => log.warn({ err }, 'completion shutdown failed'),
+  })
   disposeIpcIngress = () => {
+    disposeLegacyImportIpc()
+    disposeDownloadProgress()
+    disposeCompletionShutdown()
+    ytdlpInstallation.installer.cancel()
     disposeCommandHandlers()
     disposeQueryHandlers()
     disposeNotificationIpc()
@@ -2750,6 +3104,7 @@ async function initializeMainProcess(): Promise<void> {
   })
 
   setupPowerManager(eventBus)
+
   // menuManager is assigned and install()ed above — non-null by this point
   const activeMenuManager = menuManager as MenuManager
   trayHandle = setupTray({
@@ -2786,6 +3141,7 @@ async function initializeMainProcess(): Promise<void> {
       // aria2 route. This prevents a late non-Ready apply result from
       // overwriting the Ready snapshot.
       await proxyReady
+      if (!mainProcessWork.isAccepting()) return
       return startEngineAndRestore(engineSettings.sessionSaveInterval, adapter)
     })
     .catch((err) => {
@@ -2820,6 +3176,13 @@ app.on('ready', () => {
       return
     }
     log.error({ err }, 'main process initialization failed')
+    if (err instanceof PortableProfileError) {
+      dialog.showErrorBox(
+        i18n.t('settings.portable.title'),
+        i18n.t('settings.portable.recoveryError')
+      )
+      void requestForcedQuit('portable-startup-failed')
+    }
   })
 })
 
@@ -2831,6 +3194,7 @@ async function showQuitConfirmation(activeCount: number): Promise<{
   confirmed: boolean
   dontAskAgain: boolean
 }> {
+  const leaveModal = rendererRecovery?.supervisor.enterModal()
   try {
     const { response, checkboxChecked } = await dialog.showMessageBox({
       type: 'question',
@@ -2845,17 +3209,21 @@ async function showQuitConfirmation(activeCount: number): Promise<{
     return { confirmed: response === 1, dontAskAgain: checkboxChecked }
   } catch {
     return { confirmed: true, dontAskAgain: false } // fail-open
+  } finally {
+    leaveModal?.()
   }
 }
 
 function beginShutdown(): void {
+  graphicsRuntime?.stop()
   // quitController.phase is already 'shutting-down' (set synchronously before
   // this call). app.quit() below re-fires before-quit synchronously; the guard
   // there relies on the phase already being terminal.
+  windowManager?.setWillQuit(true) // Never before/during quit confirmation.
   supervisor?.prepareForShutdown()
   // Drain a pending coalesced TaskUpdated while consumers are still attached.
   taskUpdatePublisher.flush()
-  windowManager?.setWillQuit(true) // FIRST — never before/during the dialog
+  rendererRecovery?.dispose()
   // Tear down renderer ingress before removing ipcMain handlers. Service
   // shutdown emits final state-change events (for example NAT stopped), and a
   // still-live renderer can react by invoking queries after their handlers
@@ -2871,9 +3239,8 @@ function beginShutdown(): void {
 }
 
 function prepareForSessionEnd(): void {
-  // This callback runs from Windows query-session-end/session-end and the
-  // cross-platform powerMonitor shutdown event. Mark the child exit expected
-  // synchronously; the ordinary quit flow performs the graceful stop later.
+  // Mark exit expected on session-end or powerMonitor shutdown. The
+  // ordinary quit flow performs the graceful stop later.
   supervisor?.prepareForShutdown()
   quitController.markSessionEnding()
 }
@@ -2887,11 +3254,13 @@ const quitController = new QuitController({
   beginShutdown,
 })
 
-registerUpdateQuitPreparation({
-  updater: nativeAutoUpdater,
-  markForceQuit: () => quitController.markForceQuit(),
-  setWillQuit: (value) => windowManager?.setWillQuit(value),
-})
+if (!distributionContext.isWindowsPackage && !portableProfile) {
+  registerUpdateQuitPreparation({
+    updater: nativeAutoUpdater,
+    markForceQuit: () => quitController.markForceQuit(),
+    setWillQuit: (value) => windowManager?.setWillQuit(value),
+  })
+}
 
 const requestForcedQuit = (reason: string) => {
   log.info({ reason }, 'received forced quit request')

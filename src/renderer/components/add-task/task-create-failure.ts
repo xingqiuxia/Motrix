@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next'
 // Turns a raw CreateTask rejection into something a person can act on.
 //
 // The IPC layer hands the renderer the AppError message verbatim, wrapped in
@@ -6,12 +7,25 @@
 // and the only useful action (disable that plugin) is nowhere in the text.
 
 /** Strip the IPC envelope and error-class prefix from a rejection. */
-export function taskCreateFailureReason(error: unknown): string | null {
+export function taskCreateFailureReason(
+  error: unknown,
+  t?: TFunction
+): string | null {
   if (!(error instanceof Error)) return null
   const reason = error.message
     .replace(/^Error invoking remote method '[^']+':\s*/u, '')
     .replace(/^(?:AppError|Error):\s*/u, '')
     .trim()
+  if (
+    t &&
+    (reason === 'errors.task.create.mediaTaskProxyUnsupported' ||
+      reason === 'errors.task.create.mediaExtractionDisabled')
+  )
+    return t(reason)
+  if (t && reason.startsWith('errors.task.create.mediaExtractionFailed'))
+    return t('errors.task.create.mediaExtractionFailed', {
+      reason: reason.split('/')[1] ?? 'no-direct-stream',
+    })
   return reason || null
 }
 
@@ -56,5 +70,8 @@ const PATH_TOO_LONG = /^task path too long: (\d+)\/(\d+): (.+)$/su
 export function parsePathTooLong(reason: string): PathTooLong | null {
   const match = PATH_TOO_LONG.exec(reason)
   if (!match) return null
-  return { length: match[1]!, limit: match[2]!, path: match[3]! }
+  const [, length, limit, path] = match
+  if (length === undefined || limit === undefined || path === undefined)
+    return null
+  return { length, limit, path }
 }

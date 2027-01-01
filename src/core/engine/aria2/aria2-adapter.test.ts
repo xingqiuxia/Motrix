@@ -1,5 +1,6 @@
 import { ErrorCode } from '@shared/errors'
 import type { EngineFeatureReport } from '@shared/types/engine'
+import { createMockAria2Rpc } from '@test-utils/core-mocks'
 import type { Mock } from 'vitest'
 import { describe, expect, it, vi } from 'vitest'
 import type { CreateDownloadParams } from '../engine-adapter'
@@ -13,43 +14,7 @@ import type { Aria2RawFile, Aria2RawGlobalStat, Aria2RawStatus } from './types'
 
 // ─── Mock RpcClient ─────────────────────────────────────────
 
-function createMockRpc(): Aria2RpcClient {
-  return {
-    connect: vi.fn(),
-    disconnect: vi.fn(),
-    isConnected: vi.fn(() => true),
-    addUri: vi.fn(),
-    addUriWithCookies: vi.fn(),
-    addTorrent: vi.fn(),
-    addMetalink: vi.fn(),
-    remove: vi.fn(),
-    forceRemove: vi.fn(),
-    removeDownloadResult: vi.fn(),
-    multicallSettled: vi.fn(),
-    pause: vi.fn(),
-    unpause: vi.fn(),
-    pauseAll: vi.fn(),
-    unpauseAll: vi.fn(),
-    changePosition: vi.fn(),
-    tellStatus: vi.fn(),
-    tellActive: vi.fn(),
-    tellWaiting: vi.fn(),
-    tellStopped: vi.fn(),
-    getFiles: vi.fn(),
-    getGlobalStat: vi.fn(),
-    getGlobalOption: vi.fn(),
-    getVersion: vi.fn(),
-    onBtDownloadComplete: vi.fn(),
-    onDownloadComplete: vi.fn(),
-    onDownloadError: vi.fn(),
-    getOption: vi.fn(),
-    getDownloadResultCount: vi.fn(),
-    getCheckpointStatus: vi.fn(),
-    searchDownloadResult: vi.fn(),
-    exportSession: vi.fn(),
-    requeueDownloadResult: vi.fn(),
-  } as unknown as Aria2RpcClient
-}
+const createMockRpc = (): Aria2RpcClient => createMockAria2Rpc()
 
 function featureReport(
   overrides: Partial<EngineFeatureReport> = {}
@@ -66,6 +31,280 @@ function featureReport(
 }
 
 // ─── Fixtures ───────────────────────────────────────────────
+
+describe('native HTTP continuation', () => {
+  const input = {
+    engineTaskId: '0123456789abcdef',
+    uri: 'https://example.com/file',
+    outputPath: '/downloads/file.motrix',
+  }
+  const proxyOptions = {
+    'all-proxy': 'http://127.0.0.1:8080',
+    'all-proxy-user': 'synthetic-user',
+    'all-proxy-passwd': 'synthetic-pass',
+    'http-proxy': '',
+    'http-proxy-user': '',
+    'http-proxy-passwd': '',
+    'https-proxy': '',
+    'https-proxy-user': '',
+    'https-proxy-passwd': '',
+    'no-proxy': '',
+    'proxy-method': 'get',
+  }
+
+  it.each([
+    ['1.37.0-motrix.29', 'saved'],
+    ['1.37.0-motrix.30', 'current'],
+    ['1.37.0-motrix.31', 'current'],
+    ['1.37.0', 'saved'],
+  ] as const)(
+    'checks the running engine %s before requesting a new route',
+    async (version, mode) => {
+      const rpc = createMockRpc()
+      const adapter = new Aria2Adapter(rpc)
+      adapter.setFeatureReport(featureReport({ version }))
+      vi.mocked(rpc.getOption).mockResolvedValue(proxyOptions)
+      vi.mocked(rpc.getGlobalOption).mockResolvedValue(proxyOptions)
+      expect(
+        await adapter.getHttpRetryProxyMode(input.engineTaskId, false)
+      ).toBe(mode)
+      if (mode === 'current') {
+        expect(rpc.getOption).not.toHaveBeenCalled()
+        expect(rpc.getGlobalOption).not.toHaveBeenCalled()
+      }
+    }
+  )
+
+  it.each([
+    'all-proxy',
+    'all-proxy-passwd',
+    'no-proxy',
+    'proxy-method',
+    'https-proxy-user',
+  ])(
+    'rejects a change to %s on old engines or with retained proxy credentials',
+    async (key) => {
+      const rpc = createMockRpc()
+      const adapter = new Aria2Adapter(rpc)
+      vi.mocked(rpc.getOption).mockResolvedValue({
+        ...proxyOptions,
+        header: 'Accept: */*\r\npRoXy-AuThOrIzAtIoN: Basic synthetic',
+      })
+      vi.mocked(rpc.getGlobalOption).mockResolvedValue({
+        ...proxyOptions,
+        [key]: 'different',
+      })
+      adapter.setFeatureReport(featureReport({ version: '1.37.0-motrix.29' }))
+      expect(
+        await adapter.getHttpRetryProxyMode(input.engineTaskId, true)
+      ).toBe('unsupported')
+      adapter.setFeatureReport(featureReport({ version: '1.37.0-motrix.30' }))
+      expect(
+        await adapter.getHttpRetryProxyMode(input.engineTaskId, true)
+      ).toBe('blocked')
+      expect(rpc.retryHttpDownloadV1).not.toHaveBeenCalled()
+    }
+  )
+
+  it('checks header arrays and fails closed on incomplete or unreadable route data', async () => {
+    const rpc = createMockRpc()
+    const adapter = new Aria2Adapter(rpc)
+    adapter.setFeatureReport(featureReport({ version: '1.37.0-motrix.30' }))
+    vi.mocked(rpc.getOption).mockResolvedValue({
+      ...proxyOptions,
+      header: ['X-Test: yes', 'Proxy-Authorization: Basic synthetic'],
+    } as unknown as Record<string, string>)
+    vi.mocked(rpc.getGlobalOption)
+      .mockResolvedValueOnce(proxyOptions)
+      .mockResolvedValueOnce({})
+    expect(await adapter.getHttpRetryProxyMode(input.engineTaskId, true)).toBe(
+      'saved'
+    )
+    expect(await adapter.getHttpRetryProxyMode(input.engineTaskId, true)).toBe(
+      'blocked'
+    )
+    vi.mocked(rpc.getOption).mockResolvedValueOnce(proxyOptions)
+    expect(await adapter.getHttpRetryProxyMode(input.engineTaskId, true)).toBe(
+      'blocked'
+    )
+    vi.mocked(rpc.getOption).mockRejectedValueOnce(
+      new Error('private diagnostic')
+    )
+    expect(await adapter.getHttpRetryProxyMode(input.engineTaskId, true)).toBe(
+      'blocked'
+    )
+    vi.mocked(rpc.getOption).mockResolvedValueOnce({
+      header: 'Authorization: Bearer synthetic',
+    })
+    expect(await adapter.getHttpRetryProxyMode(input.engineTaskId, true)).toBe(
+      'current'
+    )
+  })
+
+  it('drops the decision if the engine changes during option lookup', async () => {
+    const rpc = createMockRpc()
+    const adapter = new Aria2Adapter(rpc)
+    adapter.setFeatureReport(featureReport({ version: '1.37.0-motrix.29' }))
+    const pending = Promise.withResolvers<Record<string, string>>()
+    vi.mocked(rpc.getOption).mockReturnValueOnce(pending.promise)
+    const checking = adapter.getHttpRetryProxyMode(input.engineTaskId, false)
+    adapter.setFeatureReport(featureReport({ version: '1.37.0-motrix.30' }))
+    pending.resolve(proxyOptions)
+    expect(await checking).toBe('blocked')
+    expect(rpc.getGlobalOption).not.toHaveBeenCalled()
+  })
+
+  it('never sends a refresh request to a legacy engine advertising the same method', async () => {
+    const rpc = createMockRpc()
+    const adapter = new Aria2Adapter(rpc)
+    adapter.setFeatureReport(featureReport({ version: '1.37.0-motrix.29' }))
+    vi.mocked(rpc.listMethods).mockResolvedValue([
+      'aria2.getHttpRetryStatusV1',
+      'aria2.retryHttpDownloadV1',
+    ])
+    await expect(
+      adapter.retryDirectTask({ ...input, useGlobalProxy: true })
+    ).rejects.toMatchObject({ code: ErrorCode.EngineFeatureUnavailable })
+    expect(rpc.retryHttpDownloadV1).not.toHaveBeenCalled()
+  })
+
+  it('enables response identity capture only when the complete native contract is advertised', async () => {
+    const rpc = createMockRpc()
+    const adapter = new Aria2Adapter(rpc)
+    adapter.setFeatureReport(featureReport({ version: '1.37.0-motrix.30' }))
+    vi.mocked(rpc.listMethods).mockResolvedValue([
+      'aria2.getHttpRetryStatusV1',
+      'aria2.retryHttpDownloadV1',
+    ])
+    vi.mocked(rpc.addUriWithCookies).mockResolvedValue(input.engineTaskId)
+    await adapter.createDownload({
+      uris: [input.uri],
+      saveDir: '/downloads',
+      filename: 'file.motrix',
+      cookies: [],
+      retainRequestContext: true,
+    })
+    expect(rpc.addUriWithCookies).toHaveBeenCalledWith(
+      [input.uri],
+      [],
+      expect.objectContaining({ 'http-resume-context': 'true' })
+    )
+    vi.mocked(rpc.getHttpRetryStatusV1).mockResolvedValue({
+      available: 'true',
+      reason: 'ready',
+    })
+    vi.mocked(rpc.retryHttpDownloadV1).mockResolvedValue(input.engineTaskId)
+    expect(await adapter.canRetryDirectTask(input)).toBe(true)
+    await adapter.retryDirectTask(input)
+    expect(rpc.retryHttpDownloadV1).toHaveBeenCalledWith(
+      input.engineTaskId,
+      input.uri,
+      input.outputPath,
+      false
+    )
+    await adapter.retryDirectTask({ ...input, useGlobalProxy: true })
+    expect(rpc.retryHttpDownloadV1).toHaveBeenLastCalledWith(
+      input.engineTaskId,
+      input.uri,
+      input.outputPath,
+      true
+    )
+    expect(rpc.addUriWithCookies).toHaveBeenCalledTimes(1)
+    expect(rpc.removeDownloadResult).not.toHaveBeenCalled()
+  })
+  it('does not advertise native continuation on an older engine', async () => {
+    const rpc = createMockRpc()
+    const adapter = new Aria2Adapter(rpc)
+    adapter.setFeatureReport(featureReport())
+    expect(await adapter.canRetryDirectTask(input)).toBe(false)
+    await expect(adapter.retryDirectTask(input)).rejects.toMatchObject({
+      code: ErrorCode.EngineFeatureUnavailable,
+    })
+    expect(rpc.retryHttpDownloadV1).not.toHaveBeenCalled()
+  })
+
+  it('refreshes capability discovery at the production feature-report boundary', async () => {
+    const rpc = createMockRpc()
+    const adapter = new Aria2Adapter(rpc)
+    adapter.setFeatureReport(featureReport())
+    expect(await adapter.supportsDirectTaskRetry()).toBe(false)
+    vi.mocked(rpc.listMethods).mockResolvedValue([
+      'aria2.getHttpRetryStatusV1',
+      'aria2.retryHttpDownloadV1',
+    ])
+    adapter.setFeatureReport(featureReport())
+    expect(await adapter.supportsDirectTaskRetry()).toBe(true)
+    vi.mocked(rpc.listMethods).mockResolvedValue([])
+    adapter.setFeatureReport(featureReport())
+    await expect(
+      adapter.createDownload({
+        uris: [input.uri],
+        saveDir: '/downloads',
+        retainRequestContext: true,
+      })
+    ).rejects.toMatchObject({ code: ErrorCode.EngineFeatureUnavailable })
+    expect(rpc.addUri).not.toHaveBeenCalled()
+  })
+
+  it('does not publish a stale in-flight capability result after engine replacement', async () => {
+    const rpc = createMockRpc()
+    const adapter = new Aria2Adapter(rpc)
+    adapter.setFeatureReport(featureReport())
+    let finish!: (methods: string[]) => void
+    vi.mocked(rpc.listMethods).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        })
+    )
+    const pending = expect(adapter.supportsDirectTaskRetry()).rejects.toThrow(
+      'Engine changed'
+    )
+    adapter.setFeatureReport(featureReport())
+    expect(await adapter.supportsDirectTaskRetry()).toBe(false)
+    finish(['aria2.getHttpRetryStatusV1', 'aria2.retryHttpDownloadV1'])
+    await pending
+    expect(await adapter.supportsDirectTaskRetry()).toBe(false)
+    expect(rpc.listMethods).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('legacy HTTP activation capability', () => {
+  it('requires native redirect enforcement and rejects cumulative ambient headers', async () => {
+    const rpc = createMockRpc()
+    const adapter = new Aria2Adapter(rpc)
+    vi.mocked(rpc.getVersion).mockResolvedValue({
+      version: 'test',
+      enabledFeatures: ['SQLite3-Persistence', 'LegacyCheckpointImportV1'],
+    })
+    vi.mocked(rpc.getGlobalOption).mockResolvedValue({})
+    expect(await adapter.supportsLegacyHttpActivation()).toBe(false)
+    vi.mocked(rpc.getVersion).mockResolvedValue({
+      version: 'test',
+      enabledFeatures: [
+        'SQLite3-Persistence',
+        'LegacyCheckpointImportV1',
+        'HttpRedirectPolicyV1',
+      ],
+    })
+    expect(await adapter.supportsLegacyHttpActivation()).toBe(true)
+    vi.mocked(rpc.getGlobalOption).mockResolvedValue({
+      header: 'Authorization: ambient-secret',
+    })
+    expect(await adapter.supportsLegacyHttpActivation()).toBe(false)
+    await expect(
+      adapter.createDownload({
+        uris: ['https://example.test/file'],
+        saveDir: '/tmp',
+        legacyCheckpointActivation: {
+          token: 'legacy_http_token_1234',
+          targetPath: '/tmp/file',
+        },
+      })
+    ).rejects.toThrow('httpRequestUnsupported')
+    expect(rpc.addUri).not.toHaveBeenCalled()
+  })
+})
 
 const RAW_HTTP_ACTIVE: Aria2RawStatus = {
   gid: '2089b05ecca3d829',
@@ -252,7 +491,7 @@ describe('Aria2Adapter', () => {
   describe('direct resource metadata profile', () => {
     const safeOptions = {
       'content-disposition-default-utf8': 'false',
-      'http-accept-gzip': 'true',
+      'http-accept-gzip': 'false',
       'no-want-digest-header': 'false',
       'no-netrc': 'true',
     }
@@ -288,6 +527,7 @@ describe('Aria2Adapter', () => {
       ['http-auth-challenge', 'true'],
       ['http-no-cache', 'true'],
       ['use-head', 'true'],
+      ['http-accept-gzip', 'true'],
     ])('rejects ambient %s request semantics', async (name, value) => {
       await expect(
         directResourceMetadataProfileFromGlobalOptions({
@@ -573,7 +813,7 @@ describe('Aria2Adapter', () => {
         ['https://example.com/file'],
         [],
         expect.objectContaining({
-          header: expect.arrayContaining(['Cookie: ', 'Authorization: ']),
+          header: ['Cookie: ', 'Accept: */*'],
           'no-netrc': 'true',
         })
       )
@@ -613,7 +853,7 @@ describe('Aria2Adapter', () => {
       )
     })
 
-    it('adds empty Cookie and Authorization only for the safe profile', async () => {
+    it('isolates ambient credentials without synthesizing Authorization', async () => {
       const rpc = createMockRpc()
       vi.mocked(rpc.addUri).mockResolvedValue('profile-gid')
       const adapter = new Aria2Adapter(rpc)
@@ -628,7 +868,11 @@ describe('Aria2Adapter', () => {
       expect(rpc.addUri).toHaveBeenCalledWith(
         ['https://example.com/file'],
         expect.objectContaining({
-          header: ['Cookie: ', 'Authorization: ', 'Accept: */*'],
+          header: ['Cookie: ', 'Accept: */*'],
+          'no-netrc': 'true',
+          'http-user': '',
+          'http-passwd': '',
+          'http-auth-challenge': 'false',
         })
       )
     })
@@ -2566,12 +2810,19 @@ describe('Aria2Adapter', () => {
         metadata: new Uint8Array([1, 2, 3]),
         saveDir: '/tmp',
         isPrivate: true,
+        extraEngineOptions: {
+          'bt-tracker': 'udp://public:80',
+          'bt-exclude-tracker': '*',
+          'enable-peer-exchange': 'true',
+        },
       })
       const opts = (rpc.addTorrent as Mock).mock.calls[0][2] as Record<
         string,
         string
       >
       expect(opts['bt-tracker']).toBe('')
+      expect(opts['bt-exclude-tracker']).toBe('')
+      expect(opts['enable-peer-exchange']).toBe('false')
     })
 
     it('omits bt-tracker override when isPrivate=false', async () => {
@@ -2734,5 +2985,44 @@ describe('getEngineTaskOptions', () => {
     await expect(adapter.getEngineTaskOptions('gid-1')).rejects.toThrow(
       'connection refused'
     )
+  })
+
+  it('blocks header CRLF injection, path traversal filenames, and reserved security options', async () => {
+    const rpc = createMockRpc()
+    const adapter = new Aria2Adapter(rpc)
+
+    await expect(
+      adapter.createDownload({
+        uris: ['https://example.com/file'],
+        saveDir: '/downloads',
+        headers: { 'X-Tenant': 'acme\r\nX-Injected: pwned' },
+      })
+    ).rejects.toThrow(TypeError)
+
+    await expect(
+      adapter.createDownload({
+        uris: ['https://example.com/file'],
+        saveDir: '/downloads',
+        filename: '../escaped.txt',
+      })
+    ).rejects.toThrow(TypeError)
+
+    await expect(
+      adapter.createDownload({
+        uris: ['https://example.com/file'],
+        saveDir: '/downloads',
+        extraEngineOptions: { out: '../escaped.txt' },
+      })
+    ).rejects.toThrow(TypeError)
+
+    await expect(
+      adapter.createDownload({
+        uris: ['https://example.com/file'],
+        saveDir: '/downloads',
+        extraEngineOptions: { referer: 'https://example.com\r\nX-Bad: 1' },
+      })
+    ).rejects.toThrow(TypeError)
+
+    expect(rpc.addUri).not.toHaveBeenCalled()
   })
 })

@@ -9,51 +9,47 @@ Motrix 采用 MIT 许可证发布（详见 `package.json` 与 `LICENSE`）。本
 
 ---
 
-## 设置页图标（Iconly Pro — UI8）
+## 玻璃质感设置图标（Glassmorphism settings icons）
 
-- **作者 / 设计师：** Iconly Pro
-- **来源：** UI8 素材市场 — <https://ui8.net>
-- **许可：** 专有授权，遵循 UI8 标准许可协议
-  (<https://ui8.net/licensing>)。**非 MIT。** 不受本项目的 `LICENSE` /
-  `package.json` 中的 license 字段覆盖。
-- **在项目中的用途：** 作为设置页的分类图标使用，在
-  `src/renderer/routes/settings/cards` 及相关组件中渲染。
+设置卡片使用所提供 Glassmorphism 素材集的 Home、Setting、Star，以及
+重新配色的 Download、Transfer 和新建的色环、地球、拼图衍生图标。
+衍生图标沿用素材集的玻璃材质和摄影棚灯光。八个图标以 52px 和 104px
+无损 WebP 保存于
+`src/renderer/routes/settings/icons/icon-*@1x.webp` 和 `icon-*@2x.webp`。
 
-### 涉及文件
+所提供的素材集未包含作者署名或许可证声明，因此许可证记录为 `NOASSERTION`；
+这些素材并未重新授权为 Motrix 的 MIT 许可。
 
-```
-src/renderer/routes/settings/icons/icon-about@1x.png
-src/renderer/routes/settings/icons/icon-about@2x.png
-src/renderer/routes/settings/icons/icon-advanced@1x.png
-src/renderer/routes/settings/icons/icon-advanced@2x.png
-src/renderer/routes/settings/icons/icon-appearance@1x.png
-src/renderer/routes/settings/icons/icon-appearance@2x.png
-src/renderer/routes/settings/icons/icon-bittorrent@1x.png
-src/renderer/routes/settings/icons/icon-bittorrent@2x.png
-src/renderer/routes/settings/icons/icon-download@1x.png
-src/renderer/routes/settings/icons/icon-download@2x.png
-src/renderer/routes/settings/icons/icon-general@1x.png
-src/renderer/routes/settings/icons/icon-general@2x.png
-src/renderer/routes/settings/icons/icon-integration@1x.png
-src/renderer/routes/settings/icons/icon-integration@2x.png
-src/renderer/routes/settings/icons/icon-network@1x.png
-src/renderer/routes/settings/icons/icon-network@2x.png
-```
+## 玻璃质感速度模式图标（Glassmorphism speed mode icons）
 
-### 对下游用户的影响
+Dashboard 速度模式卡片使用新建的兔子、乌龟和松鼠几何模型，玻璃、缎面材质
+和摄影棚灯光衍生自所提供 Glassmorphism 素材集的 `Add File.blend`。
+六个无损 WebP 资源以 52px 和 104px 保存于
+`src/renderer/routes/dashboard/icons/speed-*@1x.webp` 和 `speed-*@2x.webp`。
+所提供的源文件没有可确认的作者或许可证声明，继承的材质和灯光许可记录为
+`NOASSERTION`，未重新授权为 Motrix 的 MIT 许可。
 
-- Motrix 源代码上的 MIT 许可证**不授予**你分发上述 PNG 文件的权利。
-- 如果你构建并发布衍生版本（fork、私有构建、二次打包等），你必须：
-  1. 自行拥有有效的 UI8 / Iconly Pro 授权以覆盖该分发场景；**或**
-  2. 将这些文件替换为你有权分发的图标素材（例如以 `CC-BY-4.0`、
-     `Apache-2.0` 等 SPDX 兼容开源协议发布的资源）。
-- 将它们打包进 Electron `asar` 内部同样属于"分发"，不豁免此限制。
+圆卷尾松鼠的轮廓依据用户提供的参考图重建，该参考图的外部作者和许可尚未确认。
+
+## 玻璃质感导入图标（Glassmorphism migration import icon）
+
+迁移助手使用新建的紫色玻璃文件夹，以及从左侧进入、指向右侧的箭头，在 Blender 中沿用所提供
+Glassmorphism 素材集 `File.blend` 的玻璃、缎面材质和摄影棚灯光渲染。
+透明无损 WebP 资源以 128px 和 256px 保存于
+`src/renderer/features/legacy-import/icons/icon-import@1x.webp` 和
+`icon-import@2x.webp`。所提供的源文件没有可确认的作者或许可证声明，
+继承的材质和灯光许可记录为 `NOASSERTION`，未重新授权为 Motrix 的 MIT 许可。
+
+文件夹与箭头的轮廓依据用户提供的参考图重建，该参考图的外部作者和许可尚未确认。
+
+本版本已移除旧版 Iconly Pro 设置图标 PNG。包含这些资源的历史版本仍遵循
+其原有的 UI8 许可条款。
 
 ---
 
 ## 浏览器扩展安装图标
 
-安装入口使用从各品牌官方网站下载的原始图标，保留原始形状与配色；SVG 仅补充无障碍标题。GitHub 按界面主题使用官方提供的黑、白两版。这些品牌素材的权利仍归各自所有者，并未重新授权为 Motrix 的 MIT 许可。
+安装入口使用来自各品牌官方网站和应用的原始图标，保留原始形状与配色；SVG 仅补充无障碍标题。GitHub 按界面主题使用官方提供的黑、白两版。这些品牌素材的权利仍归各自所有者，并未重新授权为 Motrix 的 MIT 许可。
 
 文件位于 `src/renderer/routes/settings/icons/`。
 
@@ -62,7 +58,10 @@ src/renderer/routes/settings/icons/icon-network@2x.png
 | Google Chrome | [Download](https://www.google.com/chrome/static/images/chrome-logo-m100.svg) | `browser-chrome.svg` |
 | Microsoft Edge | [Download](https://edgecdn-embza6g8cacagcbn.z01.azurefd.net/welcome/static/favicon.png) | `browser-edge.png` |
 | Firefox | [Download](https://www.firefox.com/media/img/favicons/firefox/browser/favicon-196x196.59e3822720be.png) | `browser-firefox.png` |
+| Apple Safari | [Safari](https://www.apple.com/safari/) | `browser-safari.webp` |
 | GitHub | [Download](https://brand.github.com/GitHub_Logos.zip) | `browser-github.svg / browser-github-white.svg` |
+
+Safari 图标是从 macOS 27.0（26A428）自带的 Safari 27.0 中 `Safari.app/Contents/Resources/AppIconUpdated.icns` 提取的 128px 图像，仅无损转换为 WebP。
 
 品牌资料：[Google](https://about.google/brand-resource-center/)、[Microsoft](https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks)、[Mozilla](https://www.mozilla.org/foundation/trademarks/policy/)、[GitHub](https://brand.github.com/foundations/logo)。
 
@@ -88,8 +87,8 @@ src/renderer/routes/settings/icons/icon-network@2x.png
 
 桌面版随应用打包 `aria2c` 可执行文件，版本由 `scripts/engine.lock.json` 固定：
 
-- **版本：** 1.37.0-motrix.16
-- **对应源码：** <https://github.com/motrixapp/aria2/tree/v1.37.0-motrix.16>
+- **版本：** 1.37.0-motrix.30
+- **对应源码：** <https://github.com/motrixapp/aria2/tree/v1.37.0-motrix.30>
 - **许可证：** GNU General Public License v2.0 or later（`GPL-2.0-or-later`）
 - **完整许可证文本：** `THIRD_PARTY_LICENSES/aria2-COPYING`
 - **OpenSSL 例外条款 / 声明：**

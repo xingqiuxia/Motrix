@@ -1,3 +1,4 @@
+import type { Browser } from '@shared/protocol/bridge'
 import type { DownloadErrorCode } from '../errors'
 import type { MediaProgressSnapshot } from '../schemas/media-progress'
 
@@ -73,6 +74,8 @@ export interface TaskInstance {
 }
 
 export interface DownloadTask {
+  /** Transient storage work; never restored as an engine task after restart. */
+  storageOperation?: boolean
   id: string
   engineTaskId: string
   name: string
@@ -105,7 +108,8 @@ export interface DownloadTask {
   fileCount: number
 
   // ── connection & metadata ────────────────────────
-  connections: number
+  /** Null while any active media segment lacks a current sample. */
+  connections: number | null
   // aria2 piece size in bytes. Applies to direct HTTP/FTP downloads as
   // well as BitTorrent; persisted so completed tasks can reconstruct their
   // fully-downloaded piece map after the engine result has been retired.
@@ -259,8 +263,8 @@ export type TaskSource = 'user' | 'bridge' | 'plugin'
 export interface BridgeSourceMeta {
   kind: 'direct' | 'hls' | 'dash' | 'mux' | 'magnet'
   extensionId: string
-  browser: 'chromium' | 'firefox'
-  sessionKey: string // `${browser}:${extensionId}`
+  browser: Browser
+  sessionKey: string // Authenticated installation routing key; older tasks use an extension-wide key.
   pageUrl: string
   pageTitle: string
   qualityLabel: string
