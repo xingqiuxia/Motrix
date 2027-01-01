@@ -1,3 +1,11 @@
+import { MiddleEllipsis } from '@renderer/components/desktop-kit/middle-ellipsis'
+import {
+  AddIcon,
+  ChevronRightIcon,
+  FavoriteIcon,
+  FolderIcon,
+  RemoveIcon,
+} from '@renderer/components/icons'
 import { Button } from '@renderer/components/ui/button'
 import {
   Collapsible,
@@ -11,7 +19,6 @@ import {
   type DirectoryPreferences,
 } from '@shared/schemas/directory-preferences'
 import type { GeneralSettingsErrorCode } from '@shared/schemas/general-settings'
-import { ChevronRight, Folder, FolderPlus, Star, Trash2 } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -51,7 +58,7 @@ export function DirectoryPreferencesStatus({
             disabled={disabled || loading}
             onClick={onRetry}
           >
-            {t('directoryPreferences.retry')}
+            {t('common.retry')}
           </Button>
         </div>
       )}
@@ -154,14 +161,12 @@ export function DirectoryPreferencesSection({
           const favorite = preferences.favorites.includes(path)
           return (
             <li key={path} className="flex items-center gap-2 px-2 py-1">
-              <Folder className="size-4 shrink-0 text-muted-foreground" />
-              <span
-                dir="ltr"
-                title={path}
-                className="min-w-0 flex-1 truncate text-xs whitespace-pre"
-              >
-                {path}
-              </span>
+              <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
+              <MiddleEllipsis
+                text={path}
+                maxChars={64}
+                className="min-w-0 flex-1 font-sans! text-xs"
+              />
               {recent && (
                 <Button
                   type="button"
@@ -181,7 +186,9 @@ export function DirectoryPreferencesSection({
                     })
                   }
                 >
-                  <Star className={favorite ? 'fill-current' : undefined} />
+                  <FavoriteIcon
+                    className={favorite ? 'fill-current' : undefined}
+                  />
                 </Button>
               )}
               <Button
@@ -213,7 +220,7 @@ export function DirectoryPreferencesSection({
                   )
                 }
               >
-                <Trash2 />
+                <RemoveIcon />
               </Button>
             </li>
           )
@@ -239,7 +246,7 @@ export function DirectoryPreferencesSection({
             disabled={busy}
             className="flex min-w-0 items-center gap-1 text-xs font-medium"
           >
-            <ChevronRight
+            <ChevronRightIcon
               className={`size-3.5 shrink-0 ${favoritesOpen ? 'rotate-90' : ''}`}
             />
             {t('directoryPreferences.favorites')}
@@ -250,12 +257,12 @@ export function DirectoryPreferencesSection({
           <Button
             ref={add}
             type="button"
-            size="sm"
+            size="xs"
             variant="outline"
             disabled={busy || full}
             onClick={() => void addFavorite()}
           >
-            <FolderPlus />
+            <AddIcon />
             {t('directoryPreferences.addFavorite')}
           </Button>
         </div>
@@ -271,12 +278,12 @@ export function DirectoryPreferencesSection({
         </CollapsibleContent>
       </Collapsible>
       <Collapsible open={recentOpen} onOpenChange={setRecentOpen}>
-        <div className="mb-2 flex items-center justify-between gap-2">
+        <div className="mb-2 flex min-h-6 items-center justify-between gap-2">
           <CollapsibleTrigger
             disabled={busy}
             className="flex min-w-0 items-center gap-1 text-xs font-medium"
           >
-            <ChevronRight
+            <ChevronRightIcon
               className={`size-3.5 shrink-0 ${recentOpen ? 'rotate-90' : ''}`}
             />
             {t('directoryPreferences.recent')}
@@ -287,7 +294,7 @@ export function DirectoryPreferencesSection({
           {recentOpen && (
             <Button
               type="button"
-              size="sm"
+              size="xs"
               variant="ghost"
               disabled={busy || preferences.recent.length === 0}
               onClick={() => change({ ...preferences, recent: [] })}

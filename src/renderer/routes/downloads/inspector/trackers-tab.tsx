@@ -1,4 +1,5 @@
 import { VirtualList } from '@renderer/components/desktop-kit/virtual-list/virtual-list'
+import { LockedIcon, RemoveIcon } from '@renderer/components/icons'
 import { Alert } from '@renderer/components/ui/alert'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
@@ -11,11 +12,17 @@ import { parseTrackerInput } from '@renderer/lib/trackers'
 import { transport } from '@renderer/lib/transport'
 import { cn } from '@renderer/lib/utils'
 import { Commands } from '@shared/protocol/commands'
+import { Queries } from '@shared/protocol/queries'
+import {
+  type TaskTrackerPlan,
+  taskTrackerPlanSchema,
+} from '@shared/schemas/task-tracker'
 import type { DownloadTask } from '@shared/types/task'
 import { TaskStatus } from '@shared/types/task'
-import { Lock, Trash2 } from 'lucide-react'
+import { hasLegacyImport } from '@shared/types/task-actions'
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { TaskTrackerDialog } from './task-tracker-dialog'
 
 interface TrackerRowData {
   url: string
@@ -38,6 +45,7 @@ export function TrackersTab({ task }: TrackersTabProps) {
     task.engineTaskId
   )
   const { list } = useTrackerList()
+  const [nativeUrls, setNativeUrls] = useState<string[] | null>(null)
 
   // announceList is projected out of the broadcast (option E); read the
   // static seed list on demand from the full per-task detail. Keyed on
@@ -46,15 +54,19 @@ export function TrackersTab({ task }: TrackersTabProps) {
   const detail = useTaskBtDetail(task.id, task.engineTaskId)
   const { announceList } = detail
   const detailReady = !detail.isLoading && detail.error === null
-  const announceFlat = useMemo(() => announceList.flat(), [announceList])
+  const announceFlat = useMemo(
+    () => nativeUrls ?? announceList.flat(),
+    [nativeUrls, announceList]
+  )
   const announceSet = useMemo(() => new Set(announceFlat), [announceFlat])
-  const effectiveSet = useMemo(() => new Set(effective), [effective])
   const isPrivate = task.bt?.isPrivate === true
+  const isLegacy = hasLegacyImport(task)
   // Tasks that aria2 no longer holds (Completed-and-evicted, Error,
   // Removed) cannot accept SetTaskBtTracker / SyncTaskBtTracker —
   // aria2.changeOption raises "GID not found". Hide Edit/Sync and the
   // drift indicator entirely so we don't offer actions that 100% fail.
   const isEditable =
+    !isLegacy &&
     task.status !== TaskStatus.Completed &&
     task.status !== TaskStatus.Error &&
     task.status !== TaskStatus.Removed
@@ -73,17 +85,44 @@ export function TrackersTab({ task }: TrackersTabProps) {
       // While the announce baseline is loading or failed, an "effective
       // only" classification is unreliable — a private torrent's native
       // trackers must never be presented as removable extras.
-      out.push({ url, deletable: detailReady })
+      out.push({ url, deletable: detailReady && isEditable })
     }
     return out
-  }, [announceFlat, announceSet, effective, detailReady])
+  }, [announceFlat, announceSet, effective, detailReady, isEditable])
 
-  const driftCount = useMemo(() => {
-    if (isPrivate) return 0
-    if (!isEditable) return 0
-    return list.effective.filter((u) => !effectiveSet.has(u)).length
-  }, [list.effective, effectiveSet, isPrivate, isEditable])
+  const planRequest = JSON.stringify({
+    taskId: task.id,
+    engineGid: task.engineTaskId,
+    effective,
+    selected: list.effective,
+  })
+  const [driftCount, setDriftCount] = useState(0)
+  useEffect(() => {
+    let disposed = false
+    setDriftCount(0)
+    if (!isEditable) return
+    const { taskId, engineGid } = JSON.parse(planRequest)
+    void transport
+      .invoke(Queries.GetTaskTrackerPlan, { taskId, engineGid })
+      .then((raw) => {
+        const result = taskTrackerPlanSchema.safeParse(raw)
+        if (!disposed && result.success) {
+          setNativeUrls(result.data.original)
+          setDriftCount(
+            isPrivate
+              ? 0
+              : result.data.added.length + result.data.removed.length
+          )
+        }
+      })
+      .catch(() => undefined)
+    return () => {
+      disposed = true
+    }
+  }, [planRequest, isEditable, isPrivate])
 
+  const [syncPlan, setSyncPlan] = useState<TaskTrackerPlan | null>(null)
+  const [planOpen, setPlanOpen] = useState(false)
   const [mode, setMode] = useState<'read' | 'edit'>('read')
   const [draft, setDraft] = useState('')
   const [isSaving, setIsSaving] = useState(false)
@@ -105,6 +144,9 @@ export function TrackersTab({ task }: TrackersTabProps) {
     setMode('read')
     setIsSaving(false)
     setIsSyncing(false)
+    setSyncPlan(null)
+    setNativeUrls(null)
+    setPlanOpen(false)
   }, [task.id, task.engineTaskId])
 
   // If a task transitions out of editable state mid-edit (e.g. polling
@@ -168,6 +210,7 @@ export function TrackersTab({ task }: TrackersTabProps) {
   )
 
   const startEdit = () => {
+    if (!isEditable) return
     setDraft(editableEffective.join('\n'))
     setMode('edit')
   }
@@ -180,6 +223,7 @@ export function TrackersTab({ task }: TrackersTabProps) {
     a.every((x) => b.includes(x))
 
   const save = async () => {
+    if (!isEditable) return
     const { valid, dropped } = parseTrackerInput(draft)
     if (dropped > 0) {
       toast.add({
@@ -197,6 +241,7 @@ export function TrackersTab({ task }: TrackersTabProps) {
     setIsSaving(true)
     try {
       await transport.invoke(Commands.SetTaskBtTracker, {
+        taskId: task.id,
         engineGid: task.engineTaskId,
         trackers: valid,
       })
@@ -218,14 +263,19 @@ export function TrackersTab({ task }: TrackersTabProps) {
   }
 
   const sync = async () => {
-    if (isPrivate) return // defensive — button is also disabled
+    if (!isEditable || isPrivate) return // defensive — button is also disabled
     const taskKey = taskKeyRef.current
     setIsSyncing(true)
     try {
-      await transport.invoke(Commands.SyncTaskBtTracker, {
-        engineGid: task.engineTaskId,
-      })
-      await refresh()
+      const plan = taskTrackerPlanSchema.parse(
+        await transport.invoke(Queries.GetTaskTrackerPlan, {
+          taskId: task.id,
+          engineGid: task.engineTaskId,
+        })
+      )
+      if (taskKeyRef.current !== taskKey) return
+      setSyncPlan(plan)
+      setPlanOpen(true)
     } catch (e) {
       if (taskKeyRef.current !== taskKey) return
       toast.add({
@@ -234,6 +284,34 @@ export function TrackersTab({ task }: TrackersTabProps) {
         }),
         type: 'error',
       })
+    } finally {
+      if (taskKeyRef.current === taskKey) setIsSyncing(false)
+    }
+  }
+
+  const applyPlan = async () => {
+    if (!isEditable || !syncPlan || isSyncing) return
+    const taskKey = taskKeyRef.current
+    setIsSyncing(true)
+    try {
+      await transport.invoke(Commands.ApplyTaskTrackerPlan, {
+        taskId: syncPlan.taskId,
+        engineGid: syncPlan.engineGid,
+        fingerprint: syncPlan.fingerprint,
+      })
+      await refresh()
+      if (taskKeyRef.current === taskKey) setPlanOpen(false)
+    } catch (error) {
+      if (taskKeyRef.current !== taskKey) return
+      toast.add({
+        title: t('panel.downloads.inspector.trackers.syncFailed', {
+          reason: error instanceof Error ? error.message : String(error),
+        }),
+        type: 'error',
+      })
+      // Refresh the diff after a stale preview or partial failure. Applying the
+      // newly computed plan still requires an explicit click.
+      await sync()
     } finally {
       if (taskKeyRef.current === taskKey) setIsSyncing(false)
     }
@@ -250,10 +328,12 @@ export function TrackersTab({ task }: TrackersTabProps) {
   }
 
   const handleDelete = async (url: string) => {
+    if (!isEditable) return
     const taskKey = taskKeyRef.current
     const next = effective.filter((u) => u !== url)
     try {
       await transport.invoke(Commands.SetTaskBtTracker, {
+        taskId: task.id,
         engineGid: task.engineTaskId,
         trackers: next,
       })
@@ -273,13 +353,25 @@ export function TrackersTab({ task }: TrackersTabProps) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
+      <TaskTrackerDialog
+        plan={syncPlan}
+        open={planOpen}
+        onOpenChange={setPlanOpen}
+        onApply={applyPlan}
+        busy={isSyncing}
+      />
       {isPrivate && (
         <Alert className="shrink-0 flex items-center gap-2">
-          <Lock className="size-3.5 shrink-0" />
+          <LockedIcon className="size-3.5 shrink-0" />
           <span className="text-xs">
             {t('panel.downloads.inspector.trackers.privateBanner')}
           </span>
         </Alert>
+      )}
+      {isLegacy && (
+        <p className="shrink-0 text-xs text-muted-foreground">
+          {t('legacyImport.trackersReadOnly')}
+        </p>
       )}
 
       <div className="flex shrink-0 items-center justify-between gap-2 text-xs text-muted-foreground">
@@ -291,9 +383,12 @@ export function TrackersTab({ task }: TrackersTabProps) {
             <>
               {' · '}
               <span className="text-foreground">
-                {t('panel.downloads.inspector.trackers.driftSuffix', {
-                  count: driftCount,
-                })}
+                {t(
+                  'panel.downloads.inspector.trackers.preview.changesPending',
+                  {
+                    count: driftCount,
+                  }
+                )}
               </span>
             </>
           )}
@@ -302,7 +397,12 @@ export function TrackersTab({ task }: TrackersTabProps) {
           {mode === 'read' ? (
             isEditable ? (
               <>
-                <Button size="xs" variant="outline" onClick={startEdit}>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  onClick={startEdit}
+                  disabled={isSyncing}
+                >
                   {t('panel.downloads.inspector.trackers.action.edit')}
                 </Button>
                 <Button
@@ -325,7 +425,7 @@ export function TrackersTab({ task }: TrackersTabProps) {
           ) : (
             <>
               <Button size="xs" variant="ghost" onClick={cancelEdit}>
-                {t('panel.downloads.inspector.trackers.action.cancel')}
+                {t('common.cancel')}
               </Button>
               <Button
                 size="xs"
@@ -333,11 +433,7 @@ export function TrackersTab({ task }: TrackersTabProps) {
                 onClick={save}
                 disabled={isSaving}
               >
-                {isSaving ? (
-                  <Spinner />
-                ) : (
-                  t('panel.downloads.inspector.trackers.action.save')
-                )}
+                {isSaving ? <Spinner /> : t('common.save')}
               </Button>
             </>
           )}
@@ -417,7 +513,7 @@ function TrackerRow({ row, onDelete, t }: TrackerRowProps) {
           className="opacity-0 transition-opacity duration-100 group-hover:opacity-100 group-focus-within:opacity-100"
           onClick={() => onDelete(row.url)}
         >
-          <Trash2 className="size-3.5" />
+          <RemoveIcon className="size-3.5" />
         </Button>
       ) : (
         <span className="size-6 shrink-0" aria-hidden="true" />

@@ -64,6 +64,7 @@ function resolveTimeoutMs() {
 const DESKTOP_TARGETS = [
   { key: 'darwin-arm64', os: 'darwin', releaseArch: 'arm64', ext: 'tar.gz' },
   { key: 'darwin-x64', os: 'darwin', releaseArch: 'x64', ext: 'tar.gz' },
+  { key: 'win32-arm64', os: 'win32', releaseArch: 'arm64', ext: 'zip' },
   { key: 'win32-x64', os: 'win32', releaseArch: 'x64', ext: 'zip' },
   { key: 'win32-ia32', os: 'win32', releaseArch: 'ia32', ext: 'zip' },
   { key: 'linux-x64', os: 'linux', releaseArch: 'x64', ext: 'tar.gz' },
@@ -119,6 +120,8 @@ export function parseArgs(argv) {
   }
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i]
+    // pnpm run forwards the leading argument separator to the script.
+    if (i === 0 && token === '--') continue
     let flag = token
     let inlineValue
     const eq = token.startsWith('--') ? token.indexOf('=') : -1
@@ -245,19 +248,32 @@ function hasUnzip() {
   return unzipAvailable
 }
 
+export function resolveTarCommand(opts = {}) {
+  const platform = opts.platform ?? process.platform
+  if (platform !== 'win32') return 'tar'
+  const systemRoot = opts.systemRoot ?? process.env.SystemRoot ?? 'C:\\Windows'
+  const systemTar = path.win32.join(systemRoot, 'System32', 'tar.exe')
+  const fileExists = opts.fileExists ?? existsSync
+  return fileExists(systemTar) ? systemTar : 'tar'
+}
+
 // Pick the extraction command by archive extension. GNU tar (Linux) CANNOT
 // read a `.zip`, so zip assets prefer `unzip`; only when unzip is absent do we
 // fall back to `tar -xf` (bsdtar on macOS/Windows auto-detects zip — the
 // Linux-GNU-tar fallback is best-effort for cross-platform packaging). `.tar.gz`
-// always uses `tar -xzf`, which both GNU tar and bsdtar handle.
+// always uses `tar -xzf`, which both GNU tar and bsdtar handle. On Windows,
+// prefer `%SystemRoot%\System32\tar.exe` (bsdtar) so Git for Windows bash does
+// not shadow it with MSYS GNU tar, which treats drive prefixes like `C:` as
+// remote hostnames.
 export function resolveExtractCommand(archivePath, destDir, opts = {}) {
+  const tarCommand = opts.tarCommand ?? resolveTarCommand(opts)
   if (archivePath.toLowerCase().endsWith('.zip')) {
     if (opts.unzipAvailable) {
       return { command: 'unzip', args: ['-o', archivePath, '-d', destDir] }
     }
-    return { command: 'tar', args: ['-xf', archivePath, '-C', destDir] }
+    return { command: tarCommand, args: ['-xf', archivePath, '-C', destDir] }
   }
-  return { command: 'tar', args: ['-xzf', archivePath, '-C', destDir] }
+  return { command: tarCommand, args: ['-xzf', archivePath, '-C', destDir] }
 }
 
 // Extraction targets a temp dir; only the single binary entry is promoted
@@ -267,6 +283,10 @@ export function extractArchive(archivePath, destDir, io = {}) {
   const unzip = io.unzipAvailable ?? hasUnzip()
   const { command, args } = resolveExtractCommand(archivePath, destDir, {
     unzipAvailable: unzip,
+    platform: io.platform,
+    systemRoot: io.systemRoot,
+    fileExists: io.fileExists,
+    tarCommand: io.tarCommand,
   })
   return new Promise((resolve, reject) => {
     const child = spawnFn(command, args, {
@@ -510,6 +530,12 @@ export async function run(argv, deps = defaultDeps) {
   const hostMode = !args.all && !args.platform && !args.arch
   if (hostMode && !lock.assets[resolveHostKey(host.platform, host.arch)]) {
     const hostKey = resolveHostKey(host.platform, host.arch)
+    if (DESKTOP_TARGETS.some((target) => target.key === hostKey)) {
+      deps.logError(
+        `[fetch-engine] supported desktop target ${hostKey} is missing from the lockfile; regenerate it from a complete aria2 release`
+      )
+      return EXIT_FAILURE
+    }
     deps.log(
       `[fetch-engine] no prebuilt aria2 binary for this host (${hostKey}) — ` +
         'skipping (this platform is not packaged)'

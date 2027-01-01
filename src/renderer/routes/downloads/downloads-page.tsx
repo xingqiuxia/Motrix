@@ -2,7 +2,16 @@ import { PanelShell } from '@renderer/components/desktop-kit/panel/panel-shell'
 import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { useTaskList } from '@renderer/hooks/use-task-list'
+import { useTransportMirror } from '@renderer/hooks/use-transport-mirror'
+import {
+  pruneMissingTaskOutputs,
+  useTaskOutputMissingStore,
+} from '@renderer/lib/task-output-missing'
 import { isTaskAvailable, resolveTaskRoute } from '@shared/lib/task-navigation'
+import { Events } from '@shared/protocol/events'
+import { Queries } from '@shared/protocol/queries'
+import { DEFAULT_APP_SETTINGS } from '@shared/schemas/app-settings'
+import type { AppSettings } from '@shared/types/settings'
 import type { TaskType } from '@shared/types/task'
 import {
   useCallback,
@@ -19,6 +28,7 @@ import {
   useParams,
   useSearchParams,
 } from 'react-router'
+import { TASK_HEADER_HEIGHT, TASK_ROW_HEIGHT } from './columns'
 import { DownloadsToolbar } from './downloads-toolbar'
 import {
   applyFilter,
@@ -32,6 +42,8 @@ import {
   taskMatchesTab,
 } from './filter'
 import { GlobalStatsBar } from './global-stats-bar'
+import { resolveInspectorInset } from './inspector-inset'
+import { rememberDownloadsTab } from './last-selected-tab'
 import { StatusTitleMenu } from './status-title-menu'
 import { useDownloadsSelection } from './store'
 import { TaskInspectorDrawer } from './task-inspector-drawer'
@@ -57,14 +69,14 @@ function TaskListSkeleton() {
     >
       <div className="flex h-9 shrink-0 items-center gap-6 border-b border-border px-3">
         <Skeleton className="h-3 w-1/3" />
-        <Skeleton className="ml-auto h-3 w-16" />
+        <Skeleton className="ms-auto h-3 w-16" />
       </div>
       <div className="flex flex-col gap-4 px-3 py-4">
         {SKELETON_ROW_IDS.map((id) => (
           <div key={id} className="flex h-8 items-center gap-3">
             <Skeleton className="size-4 rounded" />
             <Skeleton className="h-3 w-2/5" />
-            <Skeleton className="ml-auto h-3 w-20" />
+            <Skeleton className="ms-auto h-3 w-20" />
           </div>
         ))}
       </div>
@@ -83,7 +95,7 @@ function TaskListUnavailable({ onRetry }: { onRetry(): void }) {
         {t('panel.downloads.empty.unavailable')}
       </p>
       <Button size="sm" variant="outline" onClick={onRetry}>
-        {t('panel.downloads.action.retry')}
+        {t('common.retry')}
       </Button>
     </div>
   )
@@ -102,7 +114,7 @@ function TaskListStaleBanner({ onRetry }: { onRetry(): void }) {
     >
       <span>{t('panel.downloads.stale.banner')}</span>
       <Button size="sm" variant="outline" onClick={onRetry}>
-        {t('panel.downloads.action.retry')}
+        {t('common.retry')}
       </Button>
     </div>
   )
@@ -148,6 +160,7 @@ export function DownloadsPage() {
 
   const onTabChange = useCallback(
     (next: DownloadsTab) => {
+      rememberDownloadsTab(next)
       const nextParams = new URLSearchParams(searchParams)
       nextParams.delete('task')
       navigate(`/downloads/${next}${nextParams.size ? `?${nextParams}` : ''}`)
@@ -284,7 +297,103 @@ export function DownloadsPage() {
     types,
   ])
 
+  const [keepStatsBarVisible, setKeepStatsBarVisible] = useState(
+    DEFAULT_APP_SETTINGS.keepStatsBarVisible
+  )
+  useTransportMirror({
+    events: [Events.StatsBarVisibilityChanged],
+    refreshOnSettingsSave: true,
+    load: async (stale, read) => {
+      const settings = (await read(Queries.GetSettings)) as AppSettings
+      if (!stale()) {
+        setKeepStatsBarVisible(settings?.app?.keepStatsBarVisible === true)
+      }
+    },
+  })
+
   const [container, setContainer] = useState<HTMLElement | null>(null)
+  const taskListKey = `${filter}:${serializeTypeParam(types)}`
+  const missingOutputs = useTaskOutputMissingStore(
+    (state) => state.missingOutputs
+  )
+  useEffect(() => {
+    if (hasReadySnapshot) pruneMissingTaskOutputs(tasks)
+  }, [hasReadySnapshot, tasks])
+
+  // The inspector drawer overlays the page root without resizing the list, so
+  // the list must reserve scroll space for the band the drawer covers;
+  // otherwise rows in that band (typically the active ones, sorted last) can
+  // never scroll above the drawer's top edge.
+  const inspectorVisible = useDownloadsView((state) => state.inspectorVisible)
+  const inspectorSnap = useDownloadsView((state) => state.inspectorSnap)
+  const committedIds = useDownloadsSelection(
+    (state) => state.committedSelectedIds
+  )
+  // Mirror useTaskInspectorState's open condition so scroll space is only
+  // reserved while the drawer actually overlays the page.
+  const inspectorOpen = useMemo(
+    () =>
+      inspectorVisible &&
+      tasks.some(
+        (task) => committedIds.has(task.id) && isTaskAvailable(task.status)
+      ),
+    [committedIds, inspectorVisible, tasks]
+  )
+  const [inspectorMetrics, setInspectorMetrics] = useState({
+    page: 0,
+    footer: 0,
+    grid: 0,
+  })
+  // biome-ignore lint/correctness/useExhaustiveDependencies: rebind when loading/empty states or the keyed task panel replace the observed elements without resizing the page root
+  useLayoutEffect(() => {
+    if (!container) return
+    const footerElement = container.querySelector<HTMLElement>(
+      '[data-slot="panel-shell-footer"]'
+    )
+    const gridElement = container.querySelector<HTMLElement>(
+      '[data-downloads-grid]'
+    )
+    const measure = () => {
+      const page = container.getBoundingClientRect().height
+      const footer = footerElement?.getBoundingClientRect().height ?? 0
+      const grid = gridElement?.getBoundingClientRect().height ?? 0
+      setInspectorMetrics((previous) =>
+        previous.page === page &&
+        previous.footer === footer &&
+        previous.grid === grid
+          ? previous
+          : { page, footer, grid }
+      )
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(container)
+    // Header animations and footer content can resize the grid after the
+    // bounded page root has stopped resizing.
+    if (footerElement) observer.observe(footerElement)
+    if (gridElement) observer.observe(gridElement)
+    return () => observer.disconnect()
+  }, [container, status, hasReadySnapshot, filtered.length, taskListKey])
+  const inspectorBottomInset = keepStatsBarVisible ? inspectorMetrics.footer : 0
+  // A wrapping footer in a short window must still leave one complete row
+  // below the sticky list header, even at the largest drawer snap.
+  const inspectorMaxHeight =
+    keepStatsBarVisible && inspectorMetrics.grid > 0
+      ? Math.max(
+          1,
+          inspectorMetrics.grid - TASK_HEADER_HEIGHT - TASK_ROW_HEIGHT
+        )
+      : undefined
+  const inspectorInset = resolveInspectorInset({
+    pageHeight: inspectorMetrics.page - inspectorBottomInset,
+    footerHeight: inspectorMetrics.footer - inspectorBottomInset,
+    gridHeight: inspectorMetrics.grid,
+    maxHeight: inspectorMaxHeight,
+    snap: inspectorSnap,
+    open: inspectorOpen,
+  })
+
   const taskList =
     status === 'loading' && !hasReadySnapshot ? (
       <TaskListSkeleton />
@@ -292,13 +401,15 @@ export function DownloadsPage() {
       <TaskListUnavailable onRetry={() => void retry()} />
     ) : (
       <TaskListPanel
-        key={`${filter}:${serializeTypeParam(types)}`}
+        key={taskListKey}
         tasks={filtered}
+        missingOutputs={missingOutputs}
         hasAnyTasks={counts.all > 0}
         selection={useDownloadsSelection}
         filter={filter}
         search={query}
         onClearSearch={() => onQueryChange('')}
+        bottomInset={inspectorInset}
       />
     )
 
@@ -346,6 +457,8 @@ export function DownloadsPage() {
         selection={useDownloadsSelection}
         tasks={tasks}
         container={container}
+        bottomInset={inspectorBottomInset}
+        maxHeight={inspectorMaxHeight}
         onDismiss={removeTaskQuery}
       />
     </div>

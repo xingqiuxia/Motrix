@@ -1,3 +1,4 @@
+import { HelpIcon } from '@renderer/components/icons'
 import { SettingsFormRow } from '@renderer/components/settings-kit/settings-form-row'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -7,6 +8,7 @@ import {
   FormLabel,
 } from '@renderer/components/ui/form'
 import { Switch } from '@renderer/components/ui/switch'
+import { usePortableMode } from '@renderer/hooks/use-portable-mode'
 import { useTransportMirror } from '@renderer/hooks/use-transport-mirror'
 import { transport } from '@renderer/lib/transport'
 import { EXTERNAL_URLS } from '@shared/external-urls'
@@ -14,18 +16,13 @@ import { Commands } from '@shared/protocol/commands'
 import { Queries } from '@shared/protocol/queries'
 import type { LinuxDefaultAssociations } from '@shared/types/linux-default-apps'
 import type { WindowsDefaultAssociations } from '@shared/types/windows-default-apps'
-import { CircleQuestionMark } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useFormContext } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import type { IntegrationFormValues } from './integration-dialog'
 
 type AssociationDisplayState =
-  | 'checking'
-  | 'setupRequired'
-  | 'default'
-  | 'notDefault'
-  | 'unavailable'
+  'checking' | 'setupRequired' | 'default' | 'notDefault' | 'unavailable'
 
 const ASSOCIATION_STATUS_CLASS: Record<AssociationDisplayState, string> = {
   checking: 'bg-muted-foreground/50',
@@ -63,6 +60,7 @@ export function SystemProtocolsSection({
   refreshRevision = 0,
 }: SystemProtocolsSectionProps) {
   const { t } = useTranslation()
+  const portable = usePortableMode()
   const form = useFormContext<IntegrationFormValues>()
   const isWindows = transport.platform === 'win32'
   const isLinux = transport.platform === 'linux'
@@ -194,6 +192,13 @@ export function SystemProtocolsSection({
     linuxAssociations?.packageKind === 'appimage' && showLinuxButton
   const linuxCanSet = linuxAssociations?.canSetTorrentDefault === true
 
+  if (portable)
+    return (
+      <p className="text-xs text-muted-foreground">
+        {t('settings.portable.integrationUnavailable')}
+      </p>
+    )
+
   return (
     <div className="space-y-4">
       {!isWindows && (
@@ -240,7 +245,7 @@ export function SystemProtocolsSection({
               aria-label={t('settings.common.openHelp')}
               className="text-muted-foreground hover:text-foreground"
             >
-              <CircleQuestionMark className="size-4" />
+              <HelpIcon className="size-4" />
             </a>
           </span>
           <p className="text-xs text-muted-foreground">

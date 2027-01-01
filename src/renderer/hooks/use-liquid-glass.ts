@@ -9,12 +9,11 @@ export function useLiquidGlass(): boolean {
   const [enabled, setEnabled] = useState(false)
   useTransportMirror({
     events: [Events.LiquidGlassChanged],
-    load: async (stale) => {
-      const settings = (await transport.invoke(
-        Queries.GetSettings
-      )) as AppSettings
+    refreshOnSettingsSave: true,
+    load: async (stale, read) => {
+      const settings = (await read(Queries.GetSettings)) as AppSettings
       if (!stale()) setEnabled(settings?.app?.liquidGlassEffect === true)
     },
   })
-  return enabled
+  return transport.platform === 'darwin' && enabled
 }

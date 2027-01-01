@@ -19,15 +19,18 @@ Motrix 是一款界面简洁、功能丰富的桌面下载管理器，可处理 
 - **桌面应用**：可在 macOS、Windows 和 Linux 上运行；
 - **Headless server**：无需桌面环境，可直接使用 Node.js 运行或通过 Docker 部署，并提供 Web 界面，适合安装在 NAS 和家庭服务器上。
 
-## 🧪 Beta 测试
+## Motrix 2.7.3
 
-Motrix Turbo v2 目前仍处于 beta 阶段。剩余发布门禁通过后，请从 GitHub Releases
-下载 [v2.0.0-beta.40](https://github.com/agalwood/Motrix/releases/tag/v2.0.0-beta.40)，
-并在安装前阅读[完整发布说明](./docs/release-notes/2.0.0-beta.40.zh-CN.md)。
+Motrix 每 10 秒保存一次下载进度，重试继承全局代理的 HTTP 任务时会重新读取当前代理设置。本版还改进了媒体下载，并在检测 Tracker 可用性前过滤黑名单中的地址。
+从 GitHub Releases 下载 [v2.7.3](https://github.com/agalwood/Motrix/releases/tag/v2.7.3)，
+并阅读[完整发布说明](./docs/release-notes/2.7.3.zh-CN.md)。
 
-测试前请备份现有 Motrix 数据和下载文件。Motrix v1 数据的迁移路径尚未经过
-验证，请勿让本 beta 使用您唯一一份 v1 数据。条件允许时，建议通过独立的系统
-账户、设备或 Docker 数据目录与现有环境并行测试 v2。
+升级前请备份现有 Motrix 配置和下载文件。捆绑引擎会将 SQLite 数据库升级至
+schema 6，并保留升级前备份；旧引擎无法打开 schema 6，如需降级必须保留该备份。
+桌面端迁移助手会将选中的 v1 任务导入为暂停记录，并保留原文件；恢复下载需要
+单独明确操作。Windows 原位激活 BitTorrent 任务要求使用受支持的本地 NTFS 卷，
+并明确授权。支持的磁盘类型、文件权限和恢复方式见
+[迁移指南](./docs/legacy-migration.zh-CN.md)。请保留原始 v1 配置。
 
 ## 应用截图
 
@@ -123,7 +126,9 @@ Motrix Extension 已上架官方浏览器扩展商店，配合 Motrix 2 使用�
 - [Microsoft Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/motrix-extension/efcflljngohddnmfmebiamigoikmdfbf)
 - [Firefox Add-ons](https://addons.mozilla.org/en-US/firefox/addon/motrix-extension/)
 
-安装与配对步骤请参阅[浏览器扩展指南](https://motrix.app/zh/manual/browser-extension/)。开发构建方式仍可在[扩展仓库](https://github.com/motrixapp/motrix-extension#manual-browser-workflow-development)中查看。
+安装与配对步骤请参阅[浏览器扩展指南](https://motrix.app/zh/manual/browser-extension/)。开发构建方式和源码可在[扩展仓库](https://github.com/motrixapp/motrix-extension#manual-browser-workflow-development)中查看。
+
+配套浏览器扩展（[motrixapp/motrix-extension](https://github.com/motrixapp/motrix-extension)）提供媒体嗅探、格式查询和页内抓取浮层，可将页面中播放的视频发送到 Motrix。粘贴的媒体页面链接和扩展提交的链接都可使用 yt-dlp 提取；配置步骤请参阅 [yt-dlp 媒体下载](docs/ytdlp-media-downloads.zh-CN.md)。
 
 ## 📦 安装
 
@@ -131,16 +136,16 @@ Motrix Extension 已上架官方浏览器扩展商店，配合 Motrix 2 使用�
 
 访问 Motrix 官网 [motrix.app](https://motrix.app)，选择对应操作系统的安装包。macOS 用户通常下载 Apple Silicon 版本即可；如果使用较早的 Intel 芯片 Mac，请选择 Intel 版本。
 
-剩余发布门禁通过后，当前 beta 桌面安装包将通过上方链接的 GitHub 预发布版
-提供。受保护的发布 tag 也会把验证过的 Snap 构建发布到
-`latest/edge`。请根据操作系统和架构选择安装包：
+桌面安装包通过上方链接的 GitHub Release 提供。Snap 构建先经过
+`latest/edge` 和 `latest/candidate` 验证，再晋级到 `latest/stable`。
+请根据操作系统和架构选择安装包：
 
 | 平台 | 架构 | 安装包 / 通道 | 选择建议 |
 |------|------|---------------|----------|
 | macOS 13+ | `arm64`（Apple Silicon）、`x64`（Intel） | `.dmg` / `.zip` | 选择与 Mac 架构匹配的 `.dmg`；仅 Intel Mac 使用 `x64` |
-| Windows | `x64` | `.exe`（NSIS 安装包）/ `.zip` | 常规安装使用 `.exe`；`.zip` 可解压后手动运行 |
+| Windows 10+ | `x64`、`arm64` | `.exe`（NSIS 安装包）/ `.zip` | 常规安装使用 `.exe`；`.zip` 可解压后手动运行 |
 | Linux | `x64`、`arm64` | `.AppImage` / `.deb` / `.rpm` | 任意发行版可使用便携的 `.AppImage`，Debian 或 Ubuntu 使用 `.deb`，Fedora 或 openSUSE 使用 `.rpm` |
-| Linux（Snap Store） | `amd64`、`arm64` | `latest/edge` | 使用 `sudo snap install motrix --edge` 安装严格限制的 beta |
+| Linux（Snap Store） | `amd64`、`arm64` | `latest/stable` | 晋级 stable 后，使用 `sudo snap install motrix` 安装严格限制的安装包 |
 | Linux（Flatpak） | `x86_64`、`aarch64` | `.flatpak` | 从包含该格式的 Release 下载对应版本的安装包，详见 [Flatpak 安装指南](docs/flatpak.zh-CN.md) |
 | Arch Linux / Omarchy | `x64`、`arm64` | `.pacman` | 使用 `sudo pacman -U ./Motrix-<version>-<arch>.pacman` 安装原生 Arch 包，详见 [Arch 安装指南](docs/arch-linux.zh-CN.md) |
 
@@ -150,7 +155,8 @@ Snap Store 安装包使用严格限制。已批准的 `personal-files` interface
 之外的通用文件访问权限。Release tag 会构建并验证两种架构的 Flatpak 主程序包，
 通过后再发布。beta.39 等旧版本仅包含 Flatpak Native Host 配套程序。
 这些单文件安装包需要手动升级，不会配置 Motrix 更新仓库。
-同时不提供 Windows `arm64` 和任何 32 位安装包。Windows `x64` 安装包未签名，
+Windows ARM64 电脑可选择原生 `arm64` 安装包或 ZIP。仍不提供任何 32 位安装包。
+Windows `x64` 和 `arm64` 安装包均未签名，
 可能触发 Windows SmartScreen 警告。
 
 ### 命令行客户端
@@ -164,13 +170,13 @@ npm install -g @motrix/cli
 ### Headless server（Docker）
 
 带 tag 的版本会把多架构 Server 镜像发布到 Docker Hub 和 GHCR。
-Beta 只发布不可变的版本 tag，不会更新 `latest`；仓库的 `compose.yaml`
-会分别持久化 Server 状态与用户下载资源：
+正式版通过运行验证后还会更新 `2.7`、`2`、`stable` 和 `latest`，beta 仅发布
+不可变的版本 tag。仓库的 `compose.yaml` 会分别持久化 Server 状态与用户下载资源：
 
 ```bash
 mkdir -p motrix-data downloads
 sudo chown 1000:1000 motrix-data downloads
-export MOTRIX_IMAGE='docker.io/motrixapp/motrix-server:2.0.0-beta.40'
+export MOTRIX_IMAGE='docker.io/motrixapp/motrix-server:2.7.3'
 export MOTRIX_PUBLIC_URL='http://nas.example.lan:8080'
 docker compose pull server
 docker compose up -d --wait
@@ -198,7 +204,10 @@ operator 默认仍要求 HTTPS；可信局域网若要直接使用 HTTP，还必
 LAN 绝不能开启该选项，必须配置 TLS 反向代理，并用防火墙保护源端口。
 Docker Hub/GHCR 镜像与 tag 选择、群晖
 DSM 7 和飞牛 fnOS 安装、目录所有权、端口、诊断与备份/升级说明见
-[Docker Server 部署指南](./docs/docker-server.zh-CN.md)。
+[Docker Server 部署指南](./docs/docker-server.zh-CN.md)。在宿主机直接以 Node.js
+方式运行 headless Server（`pnpm start:server`）时，若未设置 `MOTRIX_ALLOWED_SAVE_DIRS`，
+服务端会自动将下载与目录访问收敛在 `MOTRIX_DEFAULT_SAVE_DIR`（或当前默认下载目录）之内；
+如需授权多个根目录，请将 `MOTRIX_ALLOWED_SAVE_DIRS` 设为以系统路径分隔符分隔的绝对路径列表。
 
 ## 🛠 开发与构建
 
@@ -228,7 +237,9 @@ MOTRIX_PREVIEW_MAC_MENU=1 pnpm start
 ```
 
 该开关会隐藏主窗口的 macOS 红绿灯按钮，启用 renderer dropdown menu，并显示
-Windows/Linux 使用的自绘窗体按钮。可在这个模式下收起 Sidebar，联合检查应用菜单、
+Windows 使用的自绘窗体按钮。Linux 使用 Electron Window Controls Overlay，跟随其
+支持的桌面按钮布局和主题；这些原生按钮需要在 Linux 桌面会话中验收。
+可在预览模式下收起 Sidebar，联合检查应用菜单、
 附加 actions、拖拽区域和窗体按钮的安全间距。Electron 和 Vite 都会在启动时读取此
 开关，因此修改后需要重启开发进程。
 

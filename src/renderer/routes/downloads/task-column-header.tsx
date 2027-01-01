@@ -1,11 +1,13 @@
 import { ResizeHandle } from '@renderer/components/desktop-kit/resize-handle'
+import { ChevronDownIcon, ChevronUpIcon } from '@renderer/components/icons'
+import { Checkbox } from '@renderer/components/ui/checkbox'
 import {
   ContextMenu,
   ContextMenuContent,
   ContextMenuTrigger,
 } from '@renderer/components/ui/context-menu'
+import { useDirection } from '@renderer/components/ui/direction'
 import { cn } from '@renderer/lib/utils'
-import { ChevronDown, ChevronUp } from 'lucide-react'
 import { useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -27,14 +29,21 @@ export interface TaskColumnHeaderProps {
   sort: TaskSort
   onSort: (column: TaskSortColumn) => void
   columns?: TaskColumn[]
+  headerCheckbox: {
+    checked: boolean
+    indeterminate: boolean
+    onChange: () => void
+  }
 }
 
 export function TaskColumnHeader({
   sort,
   onSort,
   columns = defaultTaskColumns(),
+  headerCheckbox,
 }: TaskColumnHeaderProps) {
   const { t } = useTranslation()
+  const direction = useDirection()
   const setWidth = useDownloadsView((state) => state.setColumnWidth)
   const moveColumn = useDownloadsView((state) => state.moveColumn)
   const dragging = useRef<TaskSortColumn | null>(null)
@@ -48,11 +57,28 @@ export function TaskColumnHeader({
             role="row"
             tabIndex={-1}
             aria-rowindex={1}
-            className="sticky top-0 z-10 grid h-9 shrink-0 items-center border-b border-border bg-background px-3 text-xs font-medium text-muted-foreground"
+            className="sticky top-0 z-10 grid h-9 shrink-0 items-center border-b border-border bg-background px-1 text-xs font-medium text-muted-foreground"
             style={taskGridStyle(columns)}
           />
         }
       >
+        {/* biome-ignore lint/a11y/useSemanticElements: Selection belongs to the virtual ARIA grid. */}
+        <div
+          role="columnheader"
+          tabIndex={-1}
+          aria-colindex={1}
+          className="flex justify-center"
+        >
+          <Checkbox
+            render={<button type="button" />}
+            nativeButton
+            aria-label={t('menu.task.selectAllTask')}
+            checked={headerCheckbox.checked}
+            indeterminate={headerCheckbox.indeterminate}
+            onCheckedChange={headerCheckbox.onChange}
+            className="relative before:absolute before:-inset-2.5"
+          />
+        </div>
         {columns.map((column, index) => {
           const id = column.id
           const active = effectiveSort.column === id
@@ -67,14 +93,14 @@ export function TaskColumnHeader({
             : label
           const next = nextTaskSort(effectiveSort, id)
           const SortIcon =
-            effectiveSort.direction === 'asc' ? ChevronUp : ChevronDown
+            effectiveSort.direction === 'asc' ? ChevronUpIcon : ChevronDownIcon
           return (
             // biome-ignore lint/a11y/useSemanticElements: Column headers belong to the virtual ARIA grid.
             <div
               key={id}
               tabIndex={-1}
               role="columnheader"
-              aria-colindex={index + 1}
+              aria-colindex={index + 2}
               aria-sort={
                 active
                   ? effectiveSort.direction === 'asc'
@@ -87,8 +113,9 @@ export function TaskColumnHeader({
                 if (dragging.current) event.preventDefault()
               }}
               onDrop={(event) => {
+                if (!dragging.current) return
                 event.preventDefault()
-                if (dragging.current) moveColumn(dragging.current, id)
+                moveColumn(dragging.current, id)
                 dragging.current = null
               }}
             >
@@ -108,7 +135,7 @@ export function TaskColumnHeader({
                   { column: accessibleLabel }
                 )}
                 className={cn(
-                  'flex h-7 w-full min-w-0 cursor-default items-center gap-1 rounded-sm px-2 text-left outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring',
+                  'flex h-7 w-full min-w-0 cursor-default items-center gap-1 rounded-sm px-2 text-start outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring',
                   active && 'font-semibold text-foreground'
                 )}
                 onClick={() => onSort(id)}
@@ -129,10 +156,12 @@ export function TaskColumnHeader({
                   )
                     return
                   event.preventDefault()
-                  const neighbor =
-                    columns[index + (event.key === 'ArrowLeft' ? -1 : 1)]
+                  const towardStart =
+                    event.key ===
+                    (direction === 'rtl' ? 'ArrowRight' : 'ArrowLeft')
+                  const neighbor = columns[index + (towardStart ? -1 : 1)]
                   if (!neighbor) return
-                  if (event.key === 'ArrowLeft') moveColumn(id, neighbor.id)
+                  if (towardStart) moveColumn(id, neighbor.id)
                   else moveColumn(neighbor.id, id)
                 }}
                 onMouseDownCapture={(event) => event.stopPropagation()}
@@ -141,7 +170,7 @@ export function TaskColumnHeader({
                 {active && (
                   <SortIcon
                     aria-hidden="true"
-                    className="ml-auto size-3 shrink-0"
+                    className="ms-auto size-3 shrink-0"
                   />
                 )}
               </button>
@@ -150,10 +179,11 @@ export function TaskColumnHeader({
                   column: accessibleLabel,
                 })}
                 orientation="vertical"
+                reverse={direction === 'rtl'}
                 value={column.width}
                 min={TASK_COLUMNS[id].min}
                 max={TASK_COLUMNS[id].max}
-                className="absolute -right-1 top-1 z-10 h-5 w-2 cursor-col-resize touch-none border-r border-border/50 outline-none focus-visible:bg-ring/30"
+                className="absolute -end-1 top-1 z-10 h-5 w-2 cursor-col-resize touch-none outline-none after:pointer-events-none after:absolute after:inset-y-0 after:end-1/2 after:border-e after:border-border/50 focus-visible:bg-ring/30"
                 onChange={(width) => setWidth(id, width, false)}
                 onCommit={(width) => setWidth(id, width)}
               />

@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import path from 'node:path'
 import type {
   SegmentFileProgress,
   SegmentProgress,
@@ -19,11 +20,30 @@ import {
 } from '@shared/types/task'
 import { canPause } from '@shared/types/task-actions'
 import { makeMediaMetaStoreStub } from '@test-utils/media-meta-store'
+import { version as uuidVersion } from 'uuid'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MediaCoordinatorDeps, MediaJob } from './media-task-coordinator'
 import { MediaTaskCoordinator } from './media-task-coordinator'
 import { getMediaMetaPath } from './media-task-files'
+import { MediaDownloadSpeed } from './media-task-progress'
 import { TaskManager } from './task-manager'
+
+// The shared directory helper uses fs/promises named imports. Forward these
+// through the same mutable fs.promises object as the coordinator's IO spies.
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  const { default: filesystem } = await import('node:fs')
+  const io = {
+    ...actual,
+    mkdir: (...args: Parameters<typeof actual.mkdir>) =>
+      filesystem.promises.mkdir(...args),
+    stat: (...args: Parameters<typeof actual.stat>) =>
+      filesystem.promises.stat(...args),
+    access: (...args: Parameters<typeof actual.access>) =>
+      filesystem.promises.access(...args),
+  }
+  return { ...io, default: io }
+})
 
 // ---------------------------------------------------------------------------
 // Fake implementations
@@ -86,7 +106,8 @@ function makeDownloaderFake(opts?: {
     run: runFn,
     cancel: cancelFn,
     getActiveGids: () => opts?.activeGids ?? [],
-    getActiveGidCount: () => (opts?.activeGids ?? []).length,
+    getActiveConnectionCount: (): number | undefined =>
+      (opts?.activeGids ?? []).length,
     _rejectRun: () =>
       rejectRun?.call(null, new Error('SegmentDownloader: cancelled')),
   }
@@ -252,6 +273,83 @@ describe('MediaTaskCoordinator.start', () => {
     vi.restoreAllMocks()
   })
 
+  it.each(['hls', 'dash', 'mux'] as const)(
+    'completes %s in an existing volume root whose mkdir reports EPERM',
+    async (kind) => {
+      const saveDir = path.parse(path.resolve('/')).root
+      const job = { ...baseJob(), kind, saveDir }
+      mkdirSpy.mockImplementation(async (directory: string) => {
+        if (directory === saveDir) {
+          throw Object.assign(new Error('cannot mkdir volume root'), {
+            code: 'EPERM',
+          })
+        }
+      })
+      vi.spyOn(fs.promises, 'stat').mockImplementation(async (target) => {
+        return { isDirectory: () => target === saveDir, size: 42 } as fs.Stats
+      })
+      const { deps, taskManager, ffmpegFakes } = makeDeps()
+
+      const { taskId } = await new MediaTaskCoordinator(deps).start(job)
+
+      expect(taskManager.getById(taskId)?.status).toBe(TaskStatus.Completed)
+      expect(ffmpegFakes[0].run).toHaveBeenCalledOnce()
+      expect(fs.promises.rename).toHaveBeenCalledWith(
+        path.join(saveDir, 'video.mp4.motrix'),
+        path.join(saveDir, 'video.mp4')
+      )
+      expect(mkdirSpy).not.toHaveBeenCalledWith(saveDir, expect.anything())
+    }
+  )
+
+  it('recreates a save directory removed during download before muxing', async () => {
+    const job = baseJob()
+    let directoryExists = true
+    vi.spyOn(fs.promises, 'stat').mockImplementation(async (target) => {
+      if (target === job.saveDir && !directoryExists) {
+        throw Object.assign(new Error('directory removed'), { code: 'ENOENT' })
+      }
+      return {
+        isDirectory: () => target === job.saveDir,
+        size: 42,
+      } as fs.Stats
+    })
+    mkdirSpy.mockImplementation(async (target: string) => {
+      if (target === job.saveDir) directoryExists = true
+    })
+    const { deps, taskManager } = makeDeps({
+      assemble: async () => {
+        directoryExists = false
+      },
+    })
+
+    const { taskId } = await new MediaTaskCoordinator(deps).start(job)
+
+    expect(directoryExists).toBe(true)
+    expect(taskManager.getById(taskId)?.status).toBe(TaskStatus.Completed)
+    expect(
+      mkdirSpy.mock.calls.filter(
+        ([target]: unknown[]) => target === job.saveDir
+      )
+    ).toHaveLength(1)
+  })
+
+  it('preserves a directory inspection permission error before reserving output', async () => {
+    const error = Object.assign(new Error('directory access denied'), {
+      code: 'EPERM',
+    })
+    vi.spyOn(fs.promises, 'stat').mockRejectedValue(error)
+    const { deps, taskManager } = makeDeps()
+
+    await expect(new MediaTaskCoordinator(deps).submit(baseJob())).rejects.toBe(
+      error
+    )
+
+    expect(taskManager.getAll()).toHaveLength(0)
+    expect(mkdirSpy).not.toHaveBeenCalled()
+    expect(fs.promises.writeFile).not.toHaveBeenCalled()
+  })
+
   it('registers every queued video/audio segment before downloading', async () => {
     const { deps, taskManager } = makeDeps({
       makeDownloader: () => makeDownloaderFake({ hang: true }) as never,
@@ -306,7 +404,11 @@ describe('MediaTaskCoordinator.start', () => {
     let nextGid = 0
     const engine: SegmentAria2 = {
       addUri: async () => `part-${++nextGid}`,
-      tellStatus: async () => ({ completedLength: 100, totalLength: 100 }),
+      tellStatus: async () => ({
+        completedLength: 100,
+        totalLength: 100,
+        connections: 3,
+      }),
       forceRemove: async () => {},
       removeDownloadResult: async () => {},
       onComplete: (cb) => {
@@ -336,6 +438,7 @@ describe('MediaTaskCoordinator.start', () => {
     await vi.waitFor(() => expect(nextGid).toBe(1))
     await poll()
     let task = taskManager.getById(taskId)!
+    expect(task.connections).toBe(3)
     expect(task.progress).toBeLessThan(0.001)
     expect(task.totalBytes).toBe(0)
     complete('part-1')
@@ -347,6 +450,7 @@ describe('MediaTaskCoordinator.start', () => {
     )
     task = taskManager.getById(taskId)!
     expect(task.progress).toBe(0.001)
+    expect(task.connections).toBeNull()
     expect(task.mediaProgress?.download).toEqual({
       progress: 0.001,
       completedParts: 1,
@@ -356,6 +460,8 @@ describe('MediaTaskCoordinator.start', () => {
     expect(task.sizeWhenDone).toBe(0)
     expect(task.etaSeconds).toBe(0)
     expect(MediaProgressSchema.safeParse(task.mediaProgress).success).toBe(true)
+    await poll()
+    expect(taskManager.getById(taskId)?.connections).toBe(3)
     await coordinator.stopAndDrain()
     const cancelled = structuredClone(taskManager.getById(taskId))
     complete('part-2')
@@ -406,7 +512,7 @@ describe('MediaTaskCoordinator.start', () => {
     }
     const stat = vi
       .spyOn(fs.promises, 'stat')
-      .mockResolvedValue({ size: 999 } as fs.Stats)
+      .mockResolvedValue({ size: 999, isDirectory: () => true } as fs.Stats)
     const { deps, taskManager } = makeDeps({
       makeFfmpeg: () => ffmpeg as never,
     })
@@ -653,6 +759,20 @@ describe('MediaTaskCoordinator.start', () => {
     expect(taskManager.getById(taskId)?.finishedAt).not.toBeNull()
   })
 
+  it.each(['start', 'submit'] as const)(
+    '%s defaults to a UUID v7 task ID when no ID factory is injected',
+    async (method) => {
+      const { deps, taskManager } = makeDeps({ mintTaskId: undefined })
+      const coordinator = new MediaTaskCoordinator(deps)
+      try {
+        const { taskId } = await coordinator[method](baseJob())
+        expect(uuidVersion(taskId)).toBe(7)
+        expect(taskManager.getById(taskId)).toBeDefined()
+      } finally {
+        await coordinator.stopAndDrain()
+      }
+    }
+  )
   it('uses taskId from job when provided', async () => {
     const { deps, taskManager } = makeDeps({
       mintTaskId: () => 'should-not-use',
@@ -994,7 +1114,7 @@ describe('MediaTaskCoordinator.start', () => {
       run: runFn,
       cancel: cancelFn,
       getActiveGids: () => [],
-      getActiveGidCount: () => 0,
+      getActiveConnectionCount: () => 0,
     }
 
     const { deps, taskManager } = makeDeps({
@@ -1231,6 +1351,48 @@ describe('MediaTaskCoordinator.start', () => {
     expect(task?.downloadSpeed).toBe(0)
   })
 
+  it('keeps incomplete video and audio connection totals unknown', async () => {
+    const video = makeDownloaderFake({ hang: true })
+    const audio = makeDownloaderFake({ hang: true })
+    let videoCount: number | undefined = 5
+    let audioCount: number | undefined = 13
+    video.getActiveConnectionCount = () => videoCount
+    audio.getActiveConnectionCount = () => audioCount
+    const { deps, taskManager } = makeDeps({
+      makeDownloader: (dir) =>
+        (dir.endsWith('audio') ? audio : video) as unknown as SegmentDownloader,
+    })
+    const coordinator = new MediaTaskCoordinator(deps)
+    const job = baseJob()
+    const { taskId } = await coordinator.submit({ ...job, audio: job.video })
+    await vi.waitFor(() => expect(audio.run).toHaveBeenCalledOnce())
+    const report = () =>
+      video.run.mock.calls[0][2]({
+        downloadedBytes: 1,
+        totalBytes: 10,
+        fraction: 0.1,
+        completedParts: 0,
+        totalParts: 1,
+      })
+    const connections = () => taskManager.getById(taskId)?.connections
+
+    expect(connections()).toBeNull()
+    report()
+    expect(connections()).toBe(18)
+    audioCount = undefined
+    report()
+    expect(connections()).toBeNull()
+    videoCount = undefined
+    report()
+    expect(connections()).toBeNull()
+    videoCount = 0
+    audioCount = 0
+    report()
+    expect(connections()).toBe(0)
+
+    await coordinator.cancel(taskId)
+  })
+
   // Perf follow-up: coalesce pure byte-progress emits, but never drop a status
   // change (terminal Completed/Error must always reach bridge consumers).
   it('throttles progress emits but always flushes status changes', async () => {
@@ -1249,7 +1411,8 @@ describe('MediaTaskCoordinator.start', () => {
     })
     // Capture the emitted task-list snapshots (not just the event name).
     deps.eventBus.emit = vi.fn((e: string, payload: unknown) => {
-      if (e === Events.TaskUpdated) snapshots.push(payload as DownloadTask[])
+      if (e === Events.TaskUpdated)
+        snapshots.push(structuredClone(payload as DownloadTask[]))
     })
     const c = new MediaTaskCoordinator(deps)
 
@@ -1259,70 +1422,100 @@ describe('MediaTaskCoordinator.start', () => {
     // instance-status tweaks) are coalesced away by the constant-clock throttle;
     // status and media phase transitions are forced through the throttle.
     expect(snapshots.length).toBeGreaterThanOrEqual(2)
-    expect(snapshots.length).toBeLessThanOrEqual(6)
+    // The first measured mux percentage is published even for sub-window remuxes.
+    expect(
+      snapshots.some((tasks) =>
+        tasks.some(
+          (t) =>
+            t.mediaProgress?.phase === 'muxing' &&
+            t.mediaProgress.muxProgress !== null
+        )
+      )
+    ).toBe(true)
+    expect(snapshots.length).toBeLessThanOrEqual(7)
     // Terminal state was emitted despite the throttle.
     expect(snapshots.at(-1)?.[0]?.status).toBe(TaskStatus.Completed)
   })
 
-  // Bug A follow-up: the UI reads the aria2-task display fields (sizeWhenDone,
-  // downloadSpeed, connections). A coordinator task must populate them during
-  // download too, or the detail panel shows 0 B / 0 B/s / 0 connections.
-  it('reports transfer metrics without presenting input bytes as output size', async () => {
-    let clock = 0
-    const now = () => {
-      clock += 1000 // advance 1s per read so the speed sampler has a delta
-      return clock
-    }
-    let rejectRun: ((e: Error) => void) | null = null
+  it('measures both streams across empty polls and segment handoffs, and expires stalled rates', async () => {
+    let now = 0
+    const videoGids = ['video']
+    const audioGids = ['audio']
+    const video = makeDownloaderFake({ hang: true, activeGids: videoGids })
+    const audio = makeDownloaderFake({ hang: true, activeGids: audioGids })
     const { deps, taskManager } = makeDeps({
-      now,
-      makeDownloader: () =>
-        ({
-          run: vi.fn(
-            (
-              _p: unknown,
-              _h: unknown,
-              onProgress: (p: SegmentProgress) => void
-            ) => {
-              onProgress({
-                fraction: 0.25,
-                completedParts: 0,
-                totalParts: 1,
-                downloadedBytes: 1_000_000,
-                totalBytes: 4_000_000,
-              })
-              onProgress({
-                fraction: 0.5,
-                completedParts: 0,
-                totalParts: 1,
-                downloadedBytes: 2_000_000,
-                totalBytes: 4_000_000,
-              })
-              // Stay in the download phase so we can inspect live UI fields.
-              return new Promise((_res, rej) => {
-                rejectRun = rej
-              })
-            }
-          ),
-          cancel: vi.fn(async () => rejectRun?.(new Error('cancelled'))),
-          getActiveGids: () => ['g1', 'g2'],
-          getActiveGidCount: () => 2,
-        }) as unknown as import('@core/download/segment-downloader').SegmentDownloader,
-      mintTaskId: () => 'ui-live',
+      monotonicNow: () => now,
+      makeDownloader: (dir) =>
+        (dir.endsWith('audio') ? audio : video) as unknown as SegmentDownloader,
     })
-    const c = new MediaTaskCoordinator(deps)
+    const coordinator = new MediaTaskCoordinator(deps)
+    const job = baseJob()
+    const { taskId } = await coordinator.submit({ ...job, audio: job.video })
+    await vi.waitFor(() => expect(audio.run).toHaveBeenCalledOnce())
+    const task = () => taskManager.getById(taskId)!
+    const report = (stream: typeof video, downloadedBytes: number) => {
+      stream.run.mock.calls[0][2]({
+        downloadedBytes,
+        totalBytes: 20_000,
+        fraction: downloadedBytes / 20_000,
+        completedParts: Number(downloadedBytes === 20_000),
+        totalParts: 1,
+      })
+    }
 
-    const startPromise = c.start(baseJob()).catch(() => {})
-    await new Promise((r) => setTimeout(r, 10))
+    now = 1000
+    report(video, 2000)
+    report(audio, 1000)
+    expect(task()).toMatchObject({
+      downloadSpeed: 3000,
+      connections: 2,
+      downloadedBytes: 3000,
+      totalBytes: 40_000,
+      sizeWhenDone: 0,
+    })
+    now = 1700
+    report(audio, 1000)
+    expect(task().downloadSpeed).toBeGreaterThan(0)
+    videoGids.pop()
+    audioGids.pop()
+    now = 2400
+    report(video, 2000)
+    expect(task().connections).toBe(0)
+    expect(task().downloadSpeed).toBeGreaterThan(0)
+    now = 5200
+    report(audio, 1000)
+    expect(task().downloadSpeed).toBe(0)
+    expect(task().etaSeconds).toBe(0)
 
-    const task = taskManager.getById('ui-live')
-    expect(task?.sizeWhenDone).toBe(0)
-    expect(task?.totalBytes).toBe(4_000_000)
-    expect(task?.connections).toBe(2) // two segment gids in flight
-    expect(task?.downloadSpeed).toBeGreaterThan(0)
+    videoGids.push('next-video')
+    now = 5900
+    report(video, 4000)
+    expect(task().downloadSpeed).toBeGreaterThan(0)
+    expect(task().etaSeconds).toBeGreaterThan(0)
+    taskManager.set(taskId, { ...task(), status: TaskStatus.Paused })
+    report(video, 4000)
+    expect(task().downloadSpeed).toBe(0)
+    taskManager.set(taskId, { ...task(), status: TaskStatus.Downloading })
+    now = 6600
+    report(video, 4000)
+    expect(task().downloadSpeed).toBe(0)
+    report(video, 5000)
+    expect(task().downloadSpeed).toBeGreaterThan(0)
+    report(video, 20_000)
+    report(audio, 20_000)
+    expect(task().downloadSpeed).toBe(0)
+    await coordinator.stopAndDrain()
+  })
 
-    await c.cancel('ui-live')
-    await startPromise
+  it('reports slow piece writes between commits and resets after a sustained stall', () => {
+    const speed = new MediaDownloadSpeed(0)
+    expect(speed.sample(1000, 16384, 2048)).toBeGreaterThan(0)
+    expect(speed.sample(7000, 0, 2048)).toBe(2048)
+    expect(speed.sample(9200, 16384, 2048)).toBeGreaterThan(0)
+    expect(speed.sample(16000, 0, 0)).toBeGreaterThan(0)
+    expect(speed.sample(32000, 0, 0)).toBe(0)
+    speed.reset(33000)
+    expect(speed.sample(33500, 0, 0)).toBe(0)
   })
 
   it('derives progress from bytes while downloading (video-only stream)', async () => {
@@ -1383,7 +1576,7 @@ describe('MediaTaskCoordinator.start', () => {
             rejectRun?.(new Error('SegmentDownloader: cancelled'))
           }),
           getActiveGids: () => gids,
-          getActiveGidCount: () => gids.length,
+          getActiveConnectionCount: () => gids.length,
         }
         return fake as unknown as import('@core/download/segment-downloader').SegmentDownloader
       },
@@ -1932,5 +2125,65 @@ describe('MediaTaskCoordinator .motrix placeholder contract', () => {
     expect(task?.errorMessage).toMatch(/EACCES/)
     expect(task?.errorDetailKey).toBe('task.error.detail.muxFailed')
     expect(task?.diskPath).toBe(TEMP)
+  })
+
+  it('cleans up failed media temp directories by default to avoid disk leaks (#2532)', async () => {
+    const rmSpy = vi.spyOn(fs.promises, 'rm').mockResolvedValue(undefined)
+    const prevEnv = process.env.MOTRIX_KEEP_FAILED_MEDIA_TMP
+    delete process.env.MOTRIX_KEEP_FAILED_MEDIA_TMP
+    try {
+      const { deps } = makeDeps({
+        mkdtemp: async () => '/tmp/motrix-media-fail-clean',
+        makeFfmpeg: () =>
+          ({
+            run: vi.fn(async () => {
+              throw new Error('mux-failed: ffmpeg exited 1')
+            }),
+            kill: vi.fn(),
+            buildArgs: vi.fn(() => []),
+          }) as unknown as import('@core/ffmpeg/ffmpeg-service').FfmpegService,
+      })
+      await expect(
+        new MediaTaskCoordinator(deps).start(baseJob())
+      ).rejects.toThrow(/mux-failed/)
+
+      expect(rmSpy).toHaveBeenCalledWith('/tmp/motrix-media-fail-clean', {
+        recursive: true,
+        force: true,
+      })
+    } finally {
+      if (prevEnv === undefined) delete process.env.MOTRIX_KEEP_FAILED_MEDIA_TMP
+      else process.env.MOTRIX_KEEP_FAILED_MEDIA_TMP = prevEnv
+    }
+  })
+
+  it('preserves failed media temp directory only when MOTRIX_KEEP_FAILED_MEDIA_TMP=1 (#2532)', async () => {
+    const rmSpy = vi.spyOn(fs.promises, 'rm').mockResolvedValue(undefined)
+    const prevEnv = process.env.MOTRIX_KEEP_FAILED_MEDIA_TMP
+    process.env.MOTRIX_KEEP_FAILED_MEDIA_TMP = '1'
+    try {
+      const { deps } = makeDeps({
+        mkdtemp: async () => '/tmp/motrix-media-fail-keep',
+        makeFfmpeg: () =>
+          ({
+            run: vi.fn(async () => {
+              throw new Error('mux-failed: ffmpeg exited 1')
+            }),
+            kill: vi.fn(),
+            buildArgs: vi.fn(() => []),
+          }) as unknown as import('@core/ffmpeg/ffmpeg-service').FfmpegService,
+      })
+      await expect(
+        new MediaTaskCoordinator(deps).start(baseJob())
+      ).rejects.toThrow(/mux-failed/)
+
+      expect(rmSpy).not.toHaveBeenCalledWith('/tmp/motrix-media-fail-keep', {
+        recursive: true,
+        force: true,
+      })
+    } finally {
+      if (prevEnv === undefined) delete process.env.MOTRIX_KEEP_FAILED_MEDIA_TMP
+      else process.env.MOTRIX_KEEP_FAILED_MEDIA_TMP = prevEnv
+    }
   })
 })

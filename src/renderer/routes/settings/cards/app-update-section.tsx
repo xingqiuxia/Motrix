@@ -1,19 +1,25 @@
+import {
+  InstallIcon,
+  RefreshIcon,
+  RestartIcon,
+} from '@renderer/components/icons'
 import { Alert } from '@renderer/components/ui/alert'
-import { Button } from '@renderer/components/ui/button'
+import { Button, buttonVariants } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { cn } from '@renderer/lib/utils'
+import { EXTERNAL_URLS } from '@shared/external-urls'
 import type { AppUpdateState } from '@shared/types/app-update'
 import type { AppUpdateChannel } from '@shared/types/settings'
-import { DownloadIcon, RefreshCwIcon, RotateCwIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { UpdateChannelSetting } from './update-channel-setting'
-import { useAppUpdate } from './use-app-update'
+import type { AppUpdateController } from './use-app-update'
 
-export function AppUpdateSection() {
+export function AppUpdateSection({ update }: { update: AppUpdateController }) {
   const { t } = useTranslation()
-  const { state, check, download, install } = useAppUpdate()
+  const { state, loading, showControls, checkOnly, check, download, install } =
+    update
   const betaWarningId = useId()
   const [channel, setChannel] = useState<AppUpdateChannel>('stable')
 
@@ -33,33 +39,48 @@ export function AppUpdateSection() {
             id="app-update-title"
             className="text-base leading-5 font-semibold tracking-[-0.01em]"
           >
-            {statusTitle(state, t)}
+            {loading ? t('common.loading') : statusTitle(state, t)}
           </h3>
-          <p className="mt-1 text-xs leading-normal text-muted-foreground">
-            {statusDescription(state, t)}
-          </p>
+          {!loading && (
+            <p className="mt-1 text-xs leading-normal text-muted-foreground">
+              {checkOnly && state.phase === 'available'
+                ? t('settings.about.webVersionNote')
+                : statusDescription(state, t)}
+            </p>
+          )}
         </div>
 
-        <UpdateChannelSetting
-          warningId={betaWarningId}
-          onChannelChanged={setChannel}
-          disabled={
-            state.phase === 'unsupported' ||
-            state.phase === 'checking' ||
-            state.phase === 'downloading' ||
-            state.phase === 'downloaded'
-          }
-        >
-          <UpdateActionButton
-            state={state}
-            check={check}
-            download={download}
-            install={install}
-          />
-        </UpdateChannelSetting>
+        {showControls && (
+          <UpdateChannelSetting
+            warningId={betaWarningId}
+            onChannelChanged={setChannel}
+            disabled={
+              state.phase === 'unsupported' ||
+              state.phase === 'checking' ||
+              state.phase === 'downloading' ||
+              state.phase === 'downloaded' ||
+              state.phase === 'installing' ||
+              state.manualInstallReason === 'install-failed'
+            }
+          >
+            <UpdateActionButton
+              state={state}
+              checkOnly={checkOnly}
+              check={check}
+              download={download}
+              install={install}
+            />
+          </UpdateChannelSetting>
+        )}
       </div>
 
-      {channel === 'beta' && (
+      {checkOnly && state.phase !== 'available' && (
+        <p className="mt-2 text-xs text-muted-foreground">
+          {t('settings.about.webVersionNote')}
+        </p>
+      )}
+
+      {showControls && channel === 'beta' && (
         <Alert
           id={betaWarningId}
           className="mt-2 border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] leading-4 text-amber-900 dark:text-amber-200"
@@ -74,9 +95,11 @@ export function AppUpdateSection() {
           variant={state.phase === 'error' ? 'destructive' : 'default'}
         >
           {state.phase === 'error'
-            ? t('settings.about.update.error', {
-                message: state.error?.message,
-              })
+            ? checkOnly
+              ? t('settings.about.update.errorDescription')
+              : t('settings.about.update.error', {
+                  message: state.error?.message,
+                })
             : t('settings.about.update.cancelled')}
         </Alert>
       )}
@@ -86,6 +109,7 @@ export function AppUpdateSection() {
 
 interface UpdateActionButtonProps {
   state: AppUpdateState
+  checkOnly: boolean
   check: () => Promise<unknown>
   download: () => Promise<unknown>
   install: () => Promise<unknown>
@@ -102,11 +126,71 @@ interface UpdateAction {
 
 function UpdateActionButton({
   state,
+  checkOnly,
   check,
   download,
   install,
 }: UpdateActionButtonProps) {
   const { t } = useTranslation()
+
+  if (checkOnly) {
+    const checking = state.phase === 'checking'
+    return (
+      <>
+        {state.phase === 'available' && state.availableVersion && (
+          <a
+            href={`${EXTERNAL_URLS.github.releases}/tag/v${encodeURIComponent(state.availableVersion)}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={cn(
+              buttonVariants({ size: 'sm' }),
+              'h-7! rounded-md! px-2 text-xs shadow-none'
+            )}
+          >
+            {t('settings.about.resources.changelog')}
+          </a>
+        )}
+        <Button
+          type="button"
+          size="sm"
+          className="h-7! gap-1.5 rounded-md! px-2 text-xs shadow-none"
+          disabled={checking}
+          aria-busy={checking || undefined}
+          aria-label={t('settings.about.update.check')}
+          onClick={() => void check()}
+        >
+          {checking ? (
+            <Spinner className="size-3.5" aria-hidden />
+          ) : (
+            <RefreshIcon className="size-3.5" aria-hidden />
+          )}
+          {t(
+            checking
+              ? 'settings.about.update.checking'
+              : 'settings.about.update.checkAction'
+          )}
+        </Button>
+      </>
+    )
+  }
+
+  if (state.manualInstallReason && state.availableVersion) {
+    return (
+      <a
+        href={EXTERNAL_URLS.github.releases}
+        target="_blank"
+        rel="noopener noreferrer"
+        data-slot="button"
+        className={cn(
+          buttonVariants({ size: 'sm' }),
+          'h-7! gap-1.5 rounded-md! px-2 text-xs shadow-none [&_svg]:size-3.5!'
+        )}
+      >
+        <InstallIcon data-icon="inline-start" aria-hidden="true" />
+        {t('settings.about.update.manualDownload')}
+      </a>
+    )
+  }
 
   const progress =
     state.phase === 'downloading'
@@ -125,7 +209,9 @@ function UpdateActionButton({
       )}
       aria-label={action.accessibleLabel}
       aria-busy={
-        state.phase === 'checking' || state.phase === 'downloading'
+        state.phase === 'checking' ||
+        state.phase === 'downloading' ||
+        state.phase === 'installing'
           ? true
           : undefined
       }
@@ -149,11 +235,13 @@ function updateAction(
   t: ReturnType<typeof useTranslation>['t']
 ): UpdateAction | null {
   switch (state.phase) {
+    case 'managed':
+      return null
     case 'unsupported':
       return {
         label: t('settings.about.update.checkAction'),
         accessibleLabel: t('settings.about.update.check'),
-        icon: <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />,
+        icon: <RefreshIcon data-icon="inline-start" aria-hidden="true" />,
         disabled: true,
         variant: 'default',
       }
@@ -167,7 +255,7 @@ function updateAction(
     case 'available':
       return {
         label: t('settings.about.update.download'),
-        icon: <DownloadIcon data-icon="inline-start" aria-hidden="true" />,
+        icon: <InstallIcon data-icon="inline-start" aria-hidden="true" />,
         variant: 'default',
         run: actions.download,
       }
@@ -175,22 +263,29 @@ function updateAction(
       return {
         label: <span className="tabular-nums">{progress}%</span>,
         accessibleLabel: `${t('settings.about.update.downloading')} ${progress}%`,
-        icon: <DownloadIcon data-icon="inline-start" aria-hidden="true" />,
+        icon: <InstallIcon data-icon="inline-start" aria-hidden="true" />,
+        disabled: true,
+        variant: 'default',
+      }
+    case 'installing':
+      return {
+        label: t('settings.about.update.installing'),
+        icon: <Spinner data-icon="inline-start" aria-hidden="true" />,
         disabled: true,
         variant: 'default',
       }
     case 'downloaded':
       return {
         label: t('settings.about.update.restart'),
-        icon: <RotateCwIcon data-icon="inline-start" aria-hidden="true" />,
+        icon: <RestartIcon data-icon="inline-start" aria-hidden="true" />,
         variant: 'default',
         run: actions.install,
       }
     case 'cancelled':
     case 'error':
       return {
-        label: t('settings.about.update.retry'),
-        icon: <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />,
+        label: t('common.retry'),
+        icon: <RefreshIcon data-icon="inline-start" aria-hidden="true" />,
         variant: 'default',
         run: state.availableVersion ? actions.download : actions.check,
       }
@@ -198,7 +293,7 @@ function updateAction(
       return {
         label: t('settings.about.update.checkAction'),
         accessibleLabel: t('settings.about.update.check'),
-        icon: <RefreshCwIcon data-icon="inline-start" aria-hidden="true" />,
+        icon: <RefreshIcon data-icon="inline-start" aria-hidden="true" />,
         variant: 'default',
         run: actions.check,
       }
@@ -210,6 +305,8 @@ function statusTitle(
   t: ReturnType<typeof useTranslation>['t']
 ): string {
   switch (state.phase) {
+    case 'managed':
+      return t('settings.about.update.managedTitle')
     case 'unsupported':
       return t('settings.about.update.unsupportedTitle')
     case 'checking':
@@ -226,6 +323,8 @@ function statusTitle(
       })
     case 'downloaded':
       return t('settings.about.update.downloadedTitle')
+    case 'installing':
+      return t('settings.about.update.installing')
     case 'cancelled':
       return t('settings.about.update.cancelledTitle')
     case 'error':
@@ -239,7 +338,16 @@ function statusDescription(
   state: AppUpdateState,
   t: ReturnType<typeof useTranslation>['t']
 ): string {
+  if (state.manualInstallReason === 'portable')
+    return t('settings.portable.updateDescription')
+  if (state.manualInstallReason && state.availableVersion) {
+    return state.manualInstallReason === 'cross-volume'
+      ? t('settings.about.update.manualCrossVolume')
+      : t('settings.about.update.manualInstall')
+  }
   switch (state.phase) {
+    case 'managed':
+      return t('settings.about.update.managedDescription')
     case 'unsupported':
       return t('settings.about.update.unsupported')
     case 'checking':
@@ -258,6 +366,8 @@ function statusDescription(
       return t('settings.about.update.downloaded', {
         version: state.availableVersion,
       })
+    case 'installing':
+      return t('settings.about.update.installingDescription')
     case 'cancelled':
       return t('settings.about.update.cancelledDescription')
     case 'error':
@@ -267,8 +377,4 @@ function statusDescription(
         version: state.currentVersion,
       })
   }
-}
-
-export function shouldShowAppUpdate(target: 'electron' | 'web'): boolean {
-  return target === 'electron'
 }

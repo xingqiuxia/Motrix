@@ -6,9 +6,10 @@ import {
 } from '@renderer/components/ui/scroll-area'
 import { Switch } from '@renderer/components/ui/switch'
 import { useTrackerList } from '@renderer/hooks/use-tracker-list'
+import { saveSettings } from '@renderer/lib/settings-save'
 import { transport } from '@renderer/lib/transport'
-import { Commands } from '@shared/protocol/commands'
 import { Queries } from '@shared/protocol/queries'
+import { BUILTIN_TRACKER_BLACKLIST_ID } from '@shared/schemas/tracker-state'
 import type { AppSettings } from '@shared/types/settings'
 import type { TrackerSource } from '@shared/types/tracker'
 import { useEffect, useMemo, useState } from 'react'
@@ -44,20 +45,24 @@ export function BlacklistTrackerPanel({
 
   const handleEnabledChange = async (next: boolean) => {
     setEnabled(next)
-    await transport.invoke(Commands.UpdateSettings, {
+    await saveSettings({
       tracker: { blacklistEnabled: next },
     })
   }
 
   const handleSourcesChange = async (next: TrackerSource[]) => {
     setSources(next)
-    await transport.invoke(Commands.UpdateSettings, {
+    await saveSettings({
       tracker: { blacklistSources: next },
     })
   }
 
   const visibleRows = useMemo(() => {
     const sourcesById = new Map(sources.map((s) => [s.id, s.label]))
+    sourcesById.set(
+      BUILTIN_TRACKER_BLACKLIST_ID,
+      t('trackers.combobox.builtinBadge')
+    )
     const needle = filter?.trim().toLowerCase()
     return list.blacklist
       .map((url) => {
@@ -73,7 +78,7 @@ export function BlacklistTrackerPanel({
             row.sourceLabels.toLowerCase().includes(needle)
           : true
       )
-  }, [list, sources, filter])
+  }, [list, sources, filter, t])
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">

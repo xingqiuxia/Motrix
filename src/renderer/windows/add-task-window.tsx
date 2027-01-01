@@ -1,12 +1,15 @@
 import { AddTaskForm } from '@renderer/components/add-task/add-task-form'
-import { Toaster } from '@renderer/components/ui/toast'
+import { RendererToaster } from '@renderer/components/renderer-recovery-notice'
 import { useAdaptiveWindowHeight } from '@renderer/hooks/use-adaptive-window-height'
+import { transport } from '@renderer/lib/transport'
 import { electronServices } from '@renderer/platform/electron-services'
 import { PlatformServicesProvider } from '@renderer/platform/services'
 import {
   ADD_TASK_COLLAPSED_HEIGHT,
   ADD_TASK_MAX_HEIGHT,
+  TASK_FORM_WIDTH,
 } from '@shared/constants/add-task'
+import { Commands } from '@shared/protocol/commands'
 import {
   addTaskUrlParamsSchema,
   urlParamsToFormDefaults,
@@ -19,7 +22,7 @@ export function AddTaskWindow() {
   const { t } = useTranslation()
 
   useAdaptiveWindowHeight({
-    width: 640,
+    width: TASK_FORM_WIDTH,
     minHeight: ADD_TASK_COLLAPSED_HEIGHT,
     maxHeight: ADD_TASK_MAX_HEIGHT,
     enabled: __MOTRIX_TARGET__ === 'electron',
@@ -46,17 +49,35 @@ export function AddTaskWindow() {
       <PlatformServicesProvider services={electronServices}>
         <AddTaskForm
           defaultValues={defaultValues}
+          onOpenMediaSettings={() => {
+            void transport
+              .invoke(Commands.ShowMainWindow, { section: 'media-tools' })
+              .catch(() =>
+                electronServices.notify(
+                  'error',
+                  'settings.integration.media.detection.status.failed'
+                )
+              )
+          }}
+          onMediaSelectionClosed={() =>
+            void electronServices.closeHost({
+              showMain: true,
+              navigateMainTo: '/downloads/all',
+            })
+          }
           onSubmitSuccess={(taskId) =>
             void electronServices.closeHost({
               showMain: true,
               navigateMainTo: `/downloads/all?task=${encodeURIComponent(taskId)}`,
             })
           }
-          onCancel={() => void electronServices.closeHost({ showMain: true })}
+          onCancel={() =>
+            void electronServices.closeHost({ showMain: 'if-visible' })
+          }
           subscribeEvents
         />
       </PlatformServicesProvider>
-      <Toaster />
+      <RendererToaster />
     </div>
   )
 }

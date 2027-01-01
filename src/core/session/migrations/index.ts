@@ -10,6 +10,11 @@ import { V3_SCHEMA_OBJECTS, v3 } from './v3'
 import { V4_SCHEMA_OBJECTS, v4 } from './v4'
 import { V5_TASK_SCHEMA_OBJECTS, v5 } from './v5'
 import { V6_SCHEMA_OBJECTS, v6 } from './v6'
+import { V7_SCHEMA_OBJECTS, v7 } from './v7'
+import { V8_SCHEMA_OBJECTS, v8 } from './v8'
+import { v9 } from './v9'
+import { MEDIA_SELECTION_TABLE, v10 } from './v10'
+import { SUBTITLE_FILE_TABLE, v11 } from './v11'
 
 interface Migration {
   version: number
@@ -25,8 +30,11 @@ interface Migration {
 // durable plugin finalize journals plus post-delivery and quota state. v5
 // persists the user-selected save directory independently of engine paths and
 // repairs stale instance statuses beneath terminal tasks. v6 adds independent
-// seeding-time counters without inventing pre-upgrade history.
-const MIGRATIONS: Migration[] = [v1, v2, v3, v4, v5, v6]
+// seeding-time counters without inventing pre-upgrade history. v7 persists
+// task tracker state, v8 adds the legacy-import ledger, and v9 clears the
+// empty-string `task_instances.gid` rows that previously poisoned the global
+// UNIQUE(gid) index.
+const MIGRATIONS: Migration[] = [v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11]
 
 const HIGHEST_KNOWN_VERSION = MIGRATIONS.reduce(
   (max, m) => (m.version > max ? m.version : max),
@@ -66,6 +74,8 @@ export class StaleSchemaError extends Error {
       | 'activity_schema_missing'
       | 'inspector_activity_schema_missing'
       | 'plugin_hook_schema_missing'
+      | 'task_tracker_schema_missing'
+      | 'media_selection_schema_missing'
       | 'foreign_key_violation',
     public readonly dbPath: string
   ) {
@@ -93,7 +103,11 @@ export class StaleSchemaError extends Error {
                       'indexes) are invalid'
                     : reason === 'plugin_hook_schema_missing'
                       ? 'expected plugin finalize, post-delivery, or quota tables, constraints, and indexes are invalid'
-                      : 'the canonical schema contains foreign-key violations'
+                      : reason === 'task_tracker_schema_missing'
+                        ? 'expected task Tracker ownership journal schema is invalid'
+                        : reason === 'media_selection_schema_missing'
+                          ? 'expected the media selection task journal'
+                          : 'the canonical schema contains foreign-key violations'
     super(
       `The versioned database schema is incompatible with this build: ` +
         `${detail}. ` +
@@ -209,7 +223,10 @@ function hasExactCanonicalTaskSchema(
     return false
   }
 
-  const expectedNames = new Set(objects.map((object) => object.name))
+  const expectedNames = new Set([
+    ...objects.map((object) => object.name),
+    'legacy_import_delete_tombstone',
+  ])
   const explicitIndexesAndTriggers = db
     .prepare(
       `SELECT name
@@ -281,6 +298,15 @@ function validateCanonicalTaskAndActivitySchema(db: Database.Database): void {
 }
 
 function validateCanonicalSchema(db: Database.Database): void {
+  if (!hasExactSchemaObjects(db, V8_SCHEMA_OBJECTS)) {
+    throw new StaleSchemaError('task_tracker_schema_missing', db.name)
+  }
+  if (
+    !hasExactSchemaObjects(db, V7_SCHEMA_OBJECTS) ||
+    !hasNoExplicitIndexesOrTriggers(db, ['task_tracker_state'])
+  ) {
+    throw new StaleSchemaError('task_tracker_schema_missing', db.name)
+  }
   if (
     !hasExactSchemaObjects(db, V6_SCHEMA_OBJECTS) ||
     !hasNoExplicitIndexesOrTriggers(db, ['task_seeding_activity'])
@@ -508,4 +534,6 @@ export function migrate(db: Database.Database): void {
   }
 
   validateCanonicalSchema(db)
+  if (!hasExactSchemaObjects(db, [MEDIA_SELECTION_TABLE, SUBTITLE_FILE_TABLE]))
+    throw new StaleSchemaError('media_selection_schema_missing', db.name)
 }

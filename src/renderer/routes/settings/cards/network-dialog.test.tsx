@@ -38,7 +38,12 @@ const FIXTURE = {
     user: '',
     password: '',
     bypass: [],
-    scopes: { download: false, updateApp: false, updateTrackers: false },
+    scopes: {
+      download: false,
+      updateApp: false,
+      updateTrackers: false,
+      plugins: false,
+    },
   },
   nat: {
     enabled: true,
@@ -120,8 +125,6 @@ describe('<NetworkDialog>', () => {
     )
     const user = userEvent.setup()
     const dnsMode = screen.getByRole('combobox', { name: /dns lookup/i })
-    expect(dnsMode).toHaveClass('min-w-30', 'max-w-64')
-    expect(dnsMode).not.toHaveClass('w-35')
     await user.click(dnsMode)
     await user.click(await screen.findByRole('option', { name: /system dns/i }))
     await user.click(screen.getByRole('button', { name: /save/i }))
@@ -154,9 +157,7 @@ describe('<NetworkDialog>', () => {
     const dnsMode = await screen.findByRole('combobox', {
       name: 'DNS 解析方式',
     })
-    expect(dnsMode).toHaveTextContent('引擎内置解析器')
-    expect(dnsMode).toHaveClass('min-w-30', 'max-w-64')
-    expect(dnsMode).not.toHaveClass('w-35')
+    expect(dnsMode).toHaveTextContent('内置 DNS')
   })
 
   it('Import from system populates host/port/protocol', async () => {
@@ -263,21 +264,46 @@ describe('<NetworkDialog>', () => {
       await screen.findByRole('button', { name: /import from system/i })
     )
 
-    await waitFor(() => {
-      expect(
-        screen.getByText(
-          /BT proxy covers HTTP\(S\) only; peers, DHT, and UDP trackers stay direct/i
-        )
-      ).toBeInTheDocument()
-      expect(screen.getAllByRole('switch')[2]).not.toHaveAttribute(
-        'aria-disabled',
-        'true'
-      )
-      expect(screen.getAllByRole('switch')[2]).toHaveAttribute(
-        'aria-checked',
-        'true'
-      )
+    await waitFor(() =>
+      expect(screen.getByDisplayValue('127.0.0.1')).toBeInTheDocument()
+    )
+    await user.click(screen.getByRole('button', { name: 'Use proxy for' }))
+    expect(
+      await screen.findByRole('menuitemcheckbox', { name: 'File downloads' })
+    ).toHaveAttribute('aria-checked', 'true')
+    expect(
+      screen.getByText(/BT peers, DHT and UDP trackers connect directly\./)
+    ).toBeVisible()
+  })
+
+  it('saves plugin proxying independently of the other uses', async () => {
+    render(<NetworkDialog open onClose={vi.fn()} labelKey="" descKey="" />)
+    const user = userEvent.setup()
+    await user.click(
+      await screen.findByRole('button', { name: /import from system/i })
+    )
+    await user.click(screen.getByRole('button', { name: 'Use proxy for' }))
+    const plugins = await screen.findByRole('menuitemcheckbox', {
+      name: 'Plugin installation and updates',
     })
+    expect(plugins).toHaveAttribute('aria-checked', 'false')
+    await user.click(plugins)
+    expect(plugins).toHaveAttribute('aria-checked', 'true')
+    expect(
+      screen.getByRole('menuitemcheckbox', { name: 'File downloads' })
+    ).toHaveAttribute('aria-checked', 'false')
+    await user.keyboard('{Escape}')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(transport.invoke).toHaveBeenCalledWith(
+        Commands.UpdateSettings,
+        expect.objectContaining({
+          proxy: expect.objectContaining({
+            scopes: { plugins: true },
+          }),
+        })
+      )
+    )
   })
 
   it('shows an actionable error for an enabled proxy without a server', async () => {

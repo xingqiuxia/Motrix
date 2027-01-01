@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { getLogger } from '@core/logger'
+import { listSubtitleFiles } from '@core/media/subtitle-files'
 import { ensureMetadataSchema } from '@core/plugin/capabilities/metadata'
 import type { StagedMetadataOp } from '@core/plugin/hooks/staged-effects'
 import {
@@ -37,6 +38,7 @@ import type {
 import type BetterSqlite3 from 'better-sqlite3'
 import Database from 'better-sqlite3'
 import { z } from 'zod'
+import { FinalizeJournalLifecycle } from './finalize-journal-lifecycle'
 import { migrate } from './migrations'
 import { SqlitePostDeliveryRepository } from './post-delivery-repository'
 
@@ -238,6 +240,7 @@ export class MotrixDatabase {
   // keeps it fail-safe: a stale-or-missing entry forces a write, never a skip.
   private readonly lastPersistedSig = new Map<string, string>()
   private postDeliveryRepository?: SqlitePostDeliveryRepository
+  private finalizeJournalLifecycle!: FinalizeJournalLifecycle
   // ── task-level statements ─────────────────────────────
   private stmtUpsertTask!: BetterSqlite3.Statement
   private stmtGetAllTasks!: BetterSqlite3.Statement
@@ -292,6 +295,8 @@ export class MotrixDatabase {
   init(): void {
     migrate(this.db)
     ensureMetadataSchema(this.db)
+    this.finalizeJournalLifecycle = new FinalizeJournalLifecycle(this.db)
+    this.finalizeJournalLifecycle.cancelOrphans()
     this.prepareStatements()
     this.postDeliveryRepository = new SqlitePostDeliveryRepository(this.db)
   }
@@ -486,22 +491,25 @@ export class MotrixDatabase {
       `SELECT id, source_key, kind, severity, title_key, title_params,
               body_key, body_params, task_id, created_at, read_at
        FROM notifications
+       WHERE kind NOT IN (SELECT value FROM json_each(?))
        ORDER BY created_at DESC, rowid DESC
        LIMIT ?`
     )
     this.stmtGetUnreadNotificationCount = this.db.prepare(
-      'SELECT COUNT(*) AS c FROM notifications WHERE read_at IS NULL'
+      'SELECT COUNT(*) AS c FROM notifications WHERE read_at IS NULL AND kind NOT IN (SELECT value FROM json_each(?))'
     )
     this.stmtMarkNotificationRead = this.db.prepare(
       'UPDATE notifications SET read_at = ? WHERE id = ?'
     )
     this.stmtMarkAllNotificationsRead = this.db.prepare(
-      'UPDATE notifications SET read_at = ? WHERE read_at IS NULL'
+      'UPDATE notifications SET read_at = ? WHERE read_at IS NULL AND kind NOT IN (SELECT value FROM json_each(?))'
     )
     this.stmtDeleteNotification = this.db.prepare(
       'DELETE FROM notifications WHERE id = ?'
     )
-    this.stmtClearNotifications = this.db.prepare('DELETE FROM notifications')
+    this.stmtClearNotifications = this.db.prepare(
+      'DELETE FROM notifications WHERE kind NOT IN (SELECT value FROM json_each(?))'
+    )
     this.stmtUpdateNotificationBySourceKey = this.db.prepare(
       'UPDATE notifications SET body_key = ?, body_params = ? WHERE source_key = ?'
     )
@@ -556,6 +564,21 @@ export class MotrixDatabase {
     }
   }
 
+  /** Insert a newly reserved task inside the caller's SQLite transaction.
+   * Keep the snapshot cache cold: the outer transaction can still roll back. */
+  insertReservedTask(payload: TaskWithInstances): void {
+    if (!this.db.inTransaction)
+      throw new Error('Reserved task insertion requires a transaction')
+    if (this.stmtGetTask.get(payload.task.motrixId))
+      throw new Error('Reserved task already exists')
+    this.writeRow(payload)
+    this.lastPersistedSig.delete(payload.task.motrixId)
+  }
+
+  listSubtitleFiles(taskId: string) {
+    return listSubtitleFiles(this.db, taskId)
+  }
+
   saveTaskWithInstances(payload: TaskWithInstances): void {
     this.db.transaction(() => {
       this.writeRow(payload)
@@ -607,6 +630,23 @@ export class MotrixDatabase {
       this.writeTaskFiles(payload.task.motrixId, payload.files)
     })()
     this.lastPersistedSig.set(payload.task.motrixId, signature)
+  }
+
+  /** Publish paused import graphs and their durable ledger in one transaction. */
+  saveLegacyImportBatch(
+    graphs: TaskWithInstancesAndFiles[],
+    writeLedger: () => void
+  ): void {
+    this.db.transaction(() => {
+      for (const graph of graphs) {
+        this.writeRow(graph)
+        this.writeTaskFiles(graph.task.motrixId, graph.files)
+      }
+      writeLedger()
+    })()
+    for (const graph of graphs) {
+      this.lastPersistedSig.set(graph.task.motrixId, this.rowSignature(graph))
+    }
   }
 
   saveTasksBatch(payloads: TaskWithInstances[]): void {
@@ -679,7 +719,10 @@ export class MotrixDatabase {
     // gets the same explicit delete for the same reason — its rows carry
     // no FK either. The notifications DISPLAY rows are deliberately left
     // alone: they are user-facing history and must survive task deletion.
+    // Finalize recovery loses its authority with the task. Post-Hook delivery
+    // snapshots and their quota ledger deliberately survive (runtime §11).
     this.db.transaction(() => {
+      this.finalizeJournalLifecycle.cancelTask(motrixId)
       this.stmtDeleteFiles.run(motrixId)
       this.stmtDeleteTaskOccurrences.run(motrixId)
       this.stmtDeleteNotificationLedgerForTask.run(motrixId)
@@ -699,6 +742,7 @@ export class MotrixDatabase {
 
     this.db.transaction(() => {
       for (const motrixId of ids) {
+        this.finalizeJournalLifecycle.cancelTask(motrixId)
         // FOREIGN KEY ON DELETE CASCADE removes task_instances. task_files,
         // task_occurrences, and notification_occurrences have no such FK,
         // so all three are deleted explicitly, in the same transaction as
@@ -1222,13 +1266,21 @@ export class MotrixDatabase {
   /** Display rows, newest first. Malformed `title_params`/`body_params`
    *  JSON on disk reads back as `null` (validate-on-read) rather than
    *  throwing or trusting an unreadable value. */
-  listNotifications(limit = NOTIFICATION_LIST_LIMIT): AppNotification[] {
-    const rows = this.stmtListNotifications.all(limit) as RawNotificationRow[]
+  listNotifications(
+    limit = NOTIFICATION_LIST_LIMIT,
+    hiddenKinds: readonly string[] = []
+  ): AppNotification[] {
+    const rows = this.stmtListNotifications.all(
+      JSON.stringify(hiddenKinds),
+      limit
+    ) as RawNotificationRow[]
     return rows.map(mapNotificationRow)
   }
 
-  getUnreadNotificationCount(): number {
-    const row = this.stmtGetUnreadNotificationCount.get() as { c: number }
+  getUnreadNotificationCount(hiddenKinds: readonly string[] = []): number {
+    const row = this.stmtGetUnreadNotificationCount.get(
+      JSON.stringify(hiddenKinds)
+    ) as { c: number }
     return row.c
   }
 
@@ -1236,8 +1288,14 @@ export class MotrixDatabase {
     return this.stmtMarkNotificationRead.run(readAt, id).changes > 0
   }
 
-  markAllNotificationsRead(readAt: number): number {
-    return this.stmtMarkAllNotificationsRead.run(readAt).changes
+  markAllNotificationsRead(
+    readAt: number,
+    hiddenKinds: readonly string[] = []
+  ): number {
+    return this.stmtMarkAllNotificationsRead.run(
+      readAt,
+      JSON.stringify(hiddenKinds)
+    ).changes
   }
 
   deleteNotification(id: string): boolean {
@@ -1246,8 +1304,8 @@ export class MotrixDatabase {
 
   /** Display table only — the ledger (`notification_occurrences`) is
    *  untouched by delete/clear/prune, per the delivery-idempotency spec. */
-  clearNotifications(): number {
-    return this.stmtClearNotifications.run().changes
+  clearNotifications(hiddenKinds: readonly string[] = []): number {
+    return this.stmtClearNotifications.run(JSON.stringify(hiddenKinds)).changes
   }
 
   updateNotificationBySourceKey(
@@ -1321,7 +1379,12 @@ export class MotrixDatabase {
     return {
       instanceId: i.instanceId,
       motrixId: i.motrixId,
-      gid: i.gid,
+      // `gid` is globally UNIQUE and nullable: "no engine gid" MUST be NULL.
+      // An empty string is a real value to SQLite, so it would occupy the one
+      // '' slot for the whole table and make every other empty-gid instance
+      // (HLS segment/mux/etc.) fail to persist with SQLITE_CONSTRAINT_UNIQUE.
+      // Normalize '' — and any other falsy gid — to NULL at the boundary.
+      gid: i.gid ? i.gid : null,
       phase: i.phase,
       status: i.status,
       progress: i.progress,
@@ -1466,7 +1529,11 @@ function mapInstanceRow(row: RawInstanceRow): TaskInstanceRow {
   return {
     instanceId: row.instance_id,
     motrixId: row.motrix_id,
-    gid: row.gid,
+    // Heal legacy rows written before the '' -> NULL normalization: a stored
+    // empty string means "no engine gid" and must surface as NULL in memory,
+    // otherwise it round-trips back into the UNIQUE(gid) column and re-poisons
+    // every later write. See serializeInstance.
+    gid: row.gid === '' ? null : row.gid,
     phase: toInstancePhase(row.phase),
     status: toTaskStatus(row.status),
     progress: row.progress,

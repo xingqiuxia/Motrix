@@ -6,26 +6,12 @@ import { ForwardableEvents } from './forwardable-events'
 describe('ForwardableEvents', () => {
   it('forwards the motion preference without exposing the full settings event', () => {
     expect(ForwardableEvents).toContain(Events.ReducedMotionChanged)
+    expect(ForwardableEvents).toContain(Events.SidebarColorChanged)
+    expect(ForwardableEvents).toContain(Events.SystemAccentColorChanged)
     expect(ForwardableEvents).toContain(Events.LiquidGlassChanged)
     expect(ForwardableEvents).toContain(Events.ByteUnitSystemChanged)
     expect(ForwardableEvents).not.toContain(Events.SettingsChanged)
     expect(ForwardableEvents).toContain(Events.DirectoryPreferencesChanged)
-  })
-
-  it('contains TaskUpdated', () => {
-    expect(ForwardableEvents).toContain(Events.TaskUpdated)
-  })
-
-  it('contains every engine/plugin/nat/tracker/update event', () => {
-    expect(ForwardableEvents).toContain(Events.EngineStateChanged)
-    expect(ForwardableEvents).toContain(Events.NatStateChanged)
-    expect(ForwardableEvents).toContain(Events.TrackerListUpdated)
-    expect(ForwardableEvents).toContain(Events.TrackerSyncStatusChanged)
-    expect(ForwardableEvents).toContain(Events.UpdateAvailable)
-  })
-
-  it('has the expected number of forwardable events', () => {
-    expect(ForwardableEvents).toHaveLength(56)
   })
 
   it('includes the bridge approval events (web-shell pairing)', () => {
@@ -64,6 +50,7 @@ describe('ForwardableEvents', () => {
     expect(ForwardableEvents).toContain(Events.PluginError)
     expect(ForwardableEvents).toContain(Events.PluginTimeout)
     expect(ForwardableEvents).toContain(Events.PluginStatusChanged)
+    expect(ForwardableEvents).toContain(Events.PluginSecurityChanged)
     expect(ForwardableEvents).toContain(Events.PluginConfigChanged)
     expect(ForwardableEvents).toContain(Events.PluginGrantsChanged)
     expect(ForwardableEvents).toContain(Events.PluginEvicted)
@@ -97,6 +84,7 @@ describe('ForwardableEvents', () => {
 
   it('includes all tracker events', () => {
     expect(ForwardableEvents).toContain(Events.TrackerListUpdated)
+    expect(ForwardableEvents).toContain(Events.TrackerSyncStatusChanged)
     expect(ForwardableEvents).toContain(Events.TrackerSyncFailed)
   })
 

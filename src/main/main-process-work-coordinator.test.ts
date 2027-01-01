@@ -14,6 +14,54 @@ function deferred<T>() {
 }
 
 describe('MainProcessWorkCoordinator', () => {
+  it('queues read-only refreshes without invalidating the power action', async () => {
+    const coordinator = new MainProcessWorkCoordinator()
+    const lease = coordinator.prepareForPowerAction()
+    const read = vi.fn(async () => 'snapshot')
+    const query = coordinator.run(read, false)
+    await lease.drain()
+    expect(lease.hasIncomingWork()).toBe(false)
+    expect(read).not.toHaveBeenCalled()
+    lease.release()
+    await expect(query).resolves.toBe('snapshot')
+  })
+
+  it('holds new work, reports the arrival, and resumes it without dropping operations', async () => {
+    const coordinator = new MainProcessWorkCoordinator()
+    const prior = deferred<void>()
+    const original = coordinator.run(() => prior.promise)
+    const lease = coordinator.prepareForPowerAction()
+    const later = vi.fn(async () => 'accepted')
+    const queued = coordinator.run(later)
+    expect(lease.hasIncomingWork()).toBe(true)
+    let drained = false
+    const drain = lease.drain().then(() => {
+      drained = true
+    })
+    await Promise.resolve()
+    expect(drained).toBe(false)
+    expect(later).not.toHaveBeenCalled()
+    prior.resolve()
+    await Promise.all([original, drain])
+    expect(later).not.toHaveBeenCalled()
+    lease.release()
+    lease.release()
+    await expect(queued).resolves.toBe('accepted')
+    expect(later).toHaveBeenCalledOnce()
+  })
+
+  it('rejects held work after permanent shutdown rather than reopening admission', async () => {
+    const coordinator = new MainProcessWorkCoordinator()
+    const lease = coordinator.prepareForPowerAction()
+    const operation = vi.fn(async () => {})
+    const queued = coordinator.run(operation)
+    const rejected = expect(queued).rejects.toThrow('stopped')
+    await coordinator.stopAndDrain()
+    lease.release()
+    await rejected
+    expect(operation).not.toHaveBeenCalled()
+  })
+
   it('drains startup restore and a waiting query before Activity and SQLite close', async () => {
     const coordinator = new MainProcessWorkCoordinator()
     const restore = deferred<void>()
@@ -225,17 +273,65 @@ describe('MainProcessWorkCoordinator', () => {
     expect(publish).toBeGreaterThan(recovery)
   })
 
-  it('anchors an authoritative reconnect poll before recording its samples', () => {
+  it('routes restored and notified HTTP migrations through the drained completion retry owner', () => {
     const source = readFileSync(
       path.resolve(process.cwd(), 'src/main/index.ts'),
       'utf8'
     )
-    const handler = source.indexOf('async function handlePolledTasks(')
+    const restore = source.indexOf('await sessionManager.restore(')
+    const restoreEnd = source.indexOf(
+      'await sessionManager.recoverLegacyTaskLost',
+      restore
+    )
+    const notification = source.indexOf('bindEngineCompletionAndPolling(')
+    const autoSave = source.indexOf(
+      'sessionManager.startAutoSave(',
+      notification
+    )
+    const polling = source.indexOf('pollingScheduler.start()', autoSave)
+    const cleanup = source.indexOf('new CompletedEngineTaskCleanup(')
+    const cleanupEnd = source.indexOf('supervisor.setStartupGuard(', cleanup)
+
+    expect(source.slice(restore, restoreEnd)).toContain(
+      'completedEngineTaskCleanup.observe(snapshot)'
+    )
+    expect(source.slice(restore, restoreEnd)).not.toContain('finalizeTask(')
+    expect(source.slice(notification, autoSave)).toContain(
+      'await completedEngineTaskCleanup.observe('
+    )
+    expect(autoSave).toBeGreaterThan(restoreEnd)
+    expect(polling).toBeGreaterThan(autoSave)
+    expect(source.slice(cleanup, cleanupEnd)).toContain('finalizeLegacyHttp:')
+    // The queue holds the mutation lock while checking its owner. The verified
+    // finalizer must not acquire the same non-reentrant lock a second time.
+    expect(source.slice(cleanup, cleanupEnd)).toContain(
+      'runTaskMutation: undefined'
+    )
+    expect(source).toContain('completedEngineTaskCleanup?.stopAndDrain()')
+  })
+
+  it('anchors an authoritative reconnect poll before recording its samples', () => {
+    const mainSource = readFileSync(
+      path.resolve(process.cwd(), 'src/main/index.ts'),
+      'utf8'
+    )
+    expect(mainSource).toContain('createPolledTasksHandler({')
+    expect(mainSource).toContain('recordAuthoritativeReconnectAnchors(')
+    expect(mainSource).toContain('recordSamples(tasks)')
+
+    const source = readFileSync(
+      path.resolve(
+        process.cwd(),
+        'src/core/host/runtime/polled-tasks-reconciler.ts'
+      ),
+      'utf8'
+    )
+    const handler = source.indexOf('export function createPolledTasksHandler(')
     const reconnectAnchor = source.indexOf(
-      'recordAuthoritativeReconnectAnchors(',
+      'recordAuthoritativeReconnectAnchors?.(tasks)',
       handler
     )
-    const samples = source.indexOf('recordSamples(tasks)', reconnectAnchor)
+    const samples = source.indexOf('recordSamples?.(tasks)', reconnectAnchor)
 
     expect(handler).toBeGreaterThan(-1)
     expect(reconnectAnchor).toBeGreaterThan(handler)
@@ -243,11 +339,20 @@ describe('MainProcessWorkCoordinator', () => {
   })
 
   it('rejects retired engine ownership before orphan adoption', () => {
-    const source = readFileSync(
+    const mainSource = readFileSync(
       path.resolve(process.cwd(), 'src/main/index.ts'),
       'utf8'
     )
-    const handler = source.indexOf('async function handlePolledTasks(')
+    expect(mainSource).toContain('createPolledTasksHandler({')
+
+    const source = readFileSync(
+      path.resolve(
+        process.cwd(),
+        'src/core/host/runtime/polled-tasks-reconciler.ts'
+      ),
+      'utf8'
+    )
+    const handler = source.indexOf('export function createPolledTasksHandler(')
     const retiredGate = source.indexOf(
       'taskManager.isEngineTaskIdRetired(raw.gid)',
       handler
@@ -260,33 +365,44 @@ describe('MainProcessWorkCoordinator', () => {
   })
 
   it('persists an engine-discovered parent before Activity samples and publication', () => {
-    const source = readFileSync(
+    const mainSource = readFileSync(
       path.resolve(process.cwd(), 'src/main/index.ts'),
       'utf8'
     )
-    const handler = source.indexOf('async function handlePolledTasks(')
+    expect(mainSource).toContain(
+      'taskInspectorActivityRuntime.parentTaskCreated('
+    )
+
+    const source = readFileSync(
+      path.resolve(
+        process.cwd(),
+        'src/core/host/runtime/polled-tasks-reconciler.ts'
+      ),
+      'utf8'
+    )
+    const handler = source.indexOf('export function createPolledTasksHandler(')
     const discoveredTask = source.indexOf(
       'const discoveredTask: DownloadTask =',
       handler
     )
-    const persistParent = source.indexOf(
-      'persistTask(discoveredTask)',
+    const parentBarrier = source.indexOf(
+      'await createParent(discoveredTask',
       discoveredTask
     )
-    const parentBarrier = source.indexOf(
-      'taskInspectorActivityRuntime.parentTaskCreated(',
-      persistParent
+    const persistParent = source.indexOf(
+      'persistTask(discoveredTask)',
+      parentBarrier
     )
     const publish = source.indexOf(
       'taskManager.set(id, discoveredTask)',
-      parentBarrier
+      persistParent
     )
-    const samples = source.indexOf('recordSamples(tasks)', publish)
+    const samples = source.indexOf('recordSamples?.(tasks)', publish)
 
     expect(discoveredTask).toBeGreaterThan(handler)
-    expect(persistParent).toBeGreaterThan(discoveredTask)
-    expect(parentBarrier).toBeGreaterThan(persistParent)
-    expect(publish).toBeGreaterThan(parentBarrier)
+    expect(parentBarrier).toBeGreaterThan(discoveredTask)
+    expect(persistParent).toBeGreaterThan(parentBarrier)
+    expect(publish).toBeGreaterThan(persistParent)
     expect(samples).toBeGreaterThan(publish)
   })
 
@@ -301,6 +417,8 @@ describe('MainProcessWorkCoordinator', () => {
       cleanup
     )
     const bridge = source.indexOf("safely('bridge'", cancellation)
+    const media = source.indexOf("safely('media-transfers'", cancellation)
+    const drain = source.indexOf('await mediaDrain', cancellation)
     const engine = source.indexOf("safely('engine'", cancellation)
     const shellDrain = source.indexOf(
       "await safely('main-process-work'",
@@ -309,7 +427,12 @@ describe('MainProcessWorkCoordinator', () => {
 
     expect(cancellation).toBeGreaterThan(cleanup)
     expect(bridge).toBeGreaterThan(cancellation)
-    expect(engine).toBeGreaterThan(bridge)
+    expect(media).toBeGreaterThan(cancellation)
+    expect(drain).toBeGreaterThan(Math.max(bridge, media))
+    expect(engine).toBeGreaterThan(drain)
+    expect(source.slice(bridge, engine)).not.toContain(
+      'await cancellationDrain'
+    )
     expect(shellDrain).toBeGreaterThan(bridge)
     expect(shellDrain).toBeGreaterThan(engine)
   })

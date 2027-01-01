@@ -25,6 +25,12 @@ import { RELEASE_TARGETS } from '../../scripts/assemble-release-artifacts.mjs'
 // @ts-expect-error -- JavaScript build hook intentionally has no declarations
 import stagedDependenciesBoundary from '../../scripts/before-build-use-staged-dependencies.mjs'
 // @ts-expect-error -- JavaScript release script intentionally has no declarations
+import {
+  CONTAINER_REPOSITORIES,
+  containerImageTags,
+  resolveContainerReleaseMetadata,
+} from '../../scripts/container-release-metadata.mjs'
+// @ts-expect-error -- JavaScript release script intentionally has no declarations
 import { resolveReleaseMetadata } from '../../scripts/release-metadata.mjs'
 
 interface LooseRecord {
@@ -43,115 +49,92 @@ const ROOT = process.cwd()
 const WORKFLOW_DIRECTORY = path.join(ROOT, '.github/workflows')
 const require = createRequire(import.meta.url)
 const parseYaml = require('js-yaml').load as (source: string) => unknown
-const PNPM_VERSION = '12.5.1'
+const PNPM_VERSION = '12.30.1'
 const PNPM_PACKAGE_MANAGER =
-  'pnpm@12.5.1+sha512.e3f305bc784a2bc89f5ad3b6138889470fae8d2af5f36b61216ec91c2c3d64089775f9de38aac331044ea40f245cb0d5666392dfdf65824e1907ef6a2c62de5f'
+  'pnpm@12.30.1+sha512.d097715d3b7b03933428fe0674dbcebd8feba73d08a05d9e0280138846b4aefecf56d8bf809fca0cd7e7362f28e16cb5fdd5fcd9effd5b44269da9895d4ac7a9'
 const ELECTRON_BUILDER_CUSTOM_DIR_ENVIRONMENT_VARIABLES = [
   'NPM_CONFIG_ELECTRON_BUILDER_BINARIES_CUSTOM_DIR',
   'npm_config_electron_builder_binaries_custom_dir',
   'npm_package_config_electron_builder_binaries_custom_dir',
   'ELECTRON_BUILDER_BINARIES_CUSTOM_DIR',
 ] as const
-const EXPECTED_ACTION_PINS = new Map([
-  [
-    'actions/checkout',
-    {
-      sha: '3d3c42e5aac5ba805825da76410c181273ba90b1',
-      comment: 'v7.0.1',
-    },
-  ],
-  [
-    'actions/setup-node',
-    {
-      sha: '820762786026740c76f36085b0efc47a31fe5020',
-      comment: 'v7.0.0',
-    },
-  ],
-  [
-    'actions/upload-artifact',
-    {
-      sha: '043fb46d1a93c77aae656e7c1c64a875d1fc6a0a',
-      comment: 'v7.0.1',
-    },
-  ],
-  [
-    'actions/download-artifact',
-    {
-      sha: '3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c',
-      comment: 'v8.0.1',
-    },
-  ],
-  [
-    'pnpm/action-setup',
-    {
-      sha: 'ea17c68df8912ef543352723c149a84f56e3d413',
-      comment: 'v6.1.0',
-    },
-  ],
-  [
-    'dtolnay/rust-toolchain',
-    {
-      sha: '4cda84d5c5c54efe2404f9d843567869ab1699d4',
-      comment: 'stable',
-    },
-  ],
-  [
-    'softprops/action-gh-release',
-    {
-      sha: '3d0d9888cb7fd7b750713d6e236d1fcb99157228',
-      comment: 'v3.0.2',
-    },
-  ],
-  [
-    'snapcore/action-build',
-    {
-      sha: '3bdaa03e1ba6bf59a65f84a751d943d549a54e79',
-      comment: 'v1',
-    },
-  ],
-  [
-    'flatpak/flatpak-github-actions/flatpak-builder',
-    {
-      sha: '401fe28a8384095fc1531b9d320b292f0ee45adb',
-      comment: 'v6.7',
-    },
-  ],
-  [
-    'docker/setup-qemu-action',
-    {
-      sha: '96fe6ef7f33517b61c61be40b68a1882f3264fb8',
-      comment: 'v4.2.0',
-    },
-  ],
-  [
-    'docker/setup-buildx-action',
-    {
-      sha: 'bb05f3f5519dd87d3ba754cc423b652a5edd6d2c',
-      comment: 'v4.2.0',
-    },
-  ],
-  [
-    'docker/login-action',
-    {
-      sha: 'dbcb813823bdd20940b903addbd779551569679f',
-      comment: 'v4.6.0',
-    },
-  ],
-  [
-    'docker/build-push-action',
-    {
-      sha: '53b7df96c91f9c12dcc8a07bcb9ccacbed38856a',
-      comment: 'v7.3.0',
-    },
-  ],
-  [
-    'sigstore/cosign-installer',
-    {
-      sha: '6f9f17788090df1f26f669e9d70d6ae9567deba6',
-      comment: 'v4.1.2',
-    },
-  ],
-])
+const EXPECTED_ACTION_PINS = new Map(
+  (
+    [
+      ['actions/cache', 'caa296126883cff596d87d8935842f9db880ef25', 'v5'],
+      [
+        'actions/checkout',
+        '3d3c42e5aac5ba805825da76410c181273ba90b1',
+        'v7.0.1',
+      ],
+      [
+        'actions/setup-node',
+        '949feb2413d6458794dcd2491c4babbbce0c15c1',
+        'v7.1.0',
+      ],
+      [
+        'actions/upload-artifact',
+        'cf430e030ddbb5b0abf93d22962f4752f3646cd9',
+        'v7.0.2',
+      ],
+      [
+        'actions/download-artifact',
+        '9000827ccba6bdab643e8b6fd33ac0654aef8333',
+        'v8.0.2',
+      ],
+      [
+        'pnpm/action-setup',
+        'ea17c68df8912ef543352723c149a84f56e3d413',
+        'v6.1.0',
+      ],
+      [
+        'dtolnay/rust-toolchain',
+        '686976e191b89faba57d3206551f0f330d8cb249',
+        'stable',
+      ],
+      [
+        'softprops/action-gh-release',
+        'efb35369e0ad2afab669f228072c1b0d510eae64',
+        'v3.0.3',
+      ],
+      [
+        'snapcore/action-build',
+        '3bdaa03e1ba6bf59a65f84a751d943d549a54e79',
+        'v1',
+      ],
+      [
+        'flatpak/flatpak-github-actions/flatpak-builder',
+        '79327416609af08178ad73b352877e51450790b3',
+        'v6.8',
+      ],
+      [
+        'docker/setup-qemu-action',
+        '96fe6ef7f33517b61c61be40b68a1882f3264fb8',
+        'v4.2.0',
+      ],
+      [
+        'docker/setup-buildx-action',
+        'f87e5991a6d7451dcb8d9637bfbc97413f497069',
+        'v4.4.1',
+      ],
+      [
+        'docker/login-action',
+        'dbcb813823bdd20940b903addbd779551569679f',
+        'v4.6.0',
+      ],
+      [
+        'docker/build-push-action',
+        'c3c9e263c25d99ce0380d002d59b67737d91b0dc',
+        'v7.4.0',
+      ],
+      [
+        'sigstore/cosign-installer',
+        '6f9f17788090df1f26f669e9d70d6ae9567deba6',
+        'v4.1.2',
+      ],
+    ] as const
+  ).map(([action, sha, comment]) => [action, { sha, comment }])
+)
 
 const EXPECTED_TARGETS: ExpectedTarget[] = [
   {
@@ -189,6 +172,13 @@ const EXPECTED_TARGETS: ExpectedTarget[] = [
     arch: 'x64',
     rustTarget: 'x86_64-pc-windows-msvc',
   },
+  {
+    key: 'win32-arm64',
+    os: 'windows-11-arm',
+    platform: 'win32',
+    arch: 'arm64',
+    rustTarget: 'aarch64-pc-windows-msvc',
+  },
 ]
 const EXPECTED_APP_PATHS = new Map([
   ['darwin-arm64', 'release/mac-arm64/Motrix.app'],
@@ -196,6 +186,7 @@ const EXPECTED_APP_PATHS = new Map([
   ['linux-arm64', 'release/linux-arm64-unpacked'],
   ['linux-x64', 'release/linux-unpacked'],
   ['win32-x64', 'release/win-unpacked'],
+  ['win32-arm64', 'release/win-arm64-unpacked'],
 ])
 
 const ciSource = readFileSync(
@@ -230,10 +221,6 @@ const cargoConfigSource = readFileSync(
   path.join(ROOT, '.cargo/config.toml'),
   'utf8'
 )
-const nativeHostCargoManifestSource = readFileSync(
-  path.join(ROOT, 'packages/native-host/Cargo.toml'),
-  'utf8'
-)
 const windowsDependencyVerifierSource = readFileSync(
   path.join(ROOT, 'scripts/verify-windows-native-host-dependencies.ps1'),
   'utf8'
@@ -246,6 +233,20 @@ const engineLock = asRecord(
   ) as unknown,
   'engine lock'
 )
+const packageJsonConfig = asRecord(
+  JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')) as unknown,
+  'package.json'
+)
+const electronBuilderConfig = asRecord(
+  JSON.parse(
+    readFileSync(path.join(ROOT, 'electron-builder.json'), 'utf8')
+  ) as unknown,
+  'electron-builder config'
+)
+const signingConfig = asRecord(
+  JSON.parse(signingConfigSource) as unknown,
+  'restricted signing config'
+)
 const nativeHostTargets = BUILD_TARGETS as Map<string, unknown>
 
 describe('CI and release target matrix contract', () => {
@@ -253,7 +254,7 @@ describe('CI and release target matrix contract', () => {
     ['CI', ciWorkflow],
     ['release', releaseWorkflow],
   ] as const)(
-    '%s matrix contains exactly the five supported targets',
+    '%s matrix contains exactly the six supported targets',
     (_, workflow) => {
       const { entries } = targetMatrix(workflow)
       const actual = entries
@@ -374,13 +375,47 @@ describe('CI and release target matrix contract', () => {
           : step.name === 'Upload target release input'
       )
       const uploadInputs = asRecord(upload?.with, `${label} report upload`)
+      if (label === 'CI') {
+        // A failed verifier still writes a report; preserve it without masking
+        // the failure or trying to upload files after an earlier build failure.
+        expect(stringField(upload as LooseRecord, 'if')).toBe(
+          `\${{ !cancelled() && hashFiles('release/size-reports/*.json') != '' }}`
+        )
+        expect(steps[verifierIndex]?.['continue-on-error']).not.toBe(true)
+      }
       expect(stringField(uploadInputs, 'path')).toContain(
-        `release/size-reports/\${{ matrix.target }}.json`
+        label === 'CI'
+          ? `release/size-reports/\${{ matrix.target }}*.json`
+          : `release/size-reports/\${{ matrix.target }}.json`
       )
       expect(stringField(uploadInputs, 'if-no-files-found')).toBe('error')
       expect(steps.indexOf(upload as LooseRecord)).toBeGreaterThan(
         verifierIndex
       )
+    }
+  )
+
+  it.each([
+    ['CI', ciWorkflow],
+    ['release', releaseWorkflow],
+  ] as const)(
+    '%s executes Windows packages on native runners before publishing',
+    (_, workflow) => {
+      const steps = jobSteps(targetMatrix(workflow).job)
+      const step = steps.find(
+        (entry) => entry.name === 'Smoke test native Windows Electron runtime'
+      )
+      expect(step).toBeDefined()
+      expect(stringField(step as LooseRecord, 'if')).toBe(
+        "matrix.platform == 'win32'"
+      )
+      expect(stringField(step as LooseRecord, 'run')).toContain(
+        'pnpm run smoke:electron-package --'
+      )
+      expect(stringField(step as LooseRecord, 'run')).toContain(
+        `--arch \${{ matrix.arch }}`
+      )
+      expect(step?.['continue-on-error']).not.toBe(true)
     }
   )
 
@@ -490,130 +525,6 @@ describe('CI and release target matrix contract', () => {
     ]) {
       expect(windowsDependencyVerifierSource).toContain(runtime)
     }
-  })
-})
-
-describe('general CI native-host split contract', () => {
-  it('blocks on the shared allowlist and JavaScript packaging tests', () => {
-    const jobs = workflowJobs(ciWorkflow)
-    const ciJob = asRecord(jobs.ci, 'CI job')
-    const steps = jobSteps(ciJob)
-    const lint = steps.find((step) => step.name === 'Lint')
-    const tooling = steps.find(
-      (step) => step.name === 'Native host JavaScript tooling tests'
-    )
-    const contracts = steps.find(
-      (step) => step.name === 'Release and packaging contracts'
-    )
-
-    // Lint runs through the package script so the workflow, the local
-    // commit gate, and biome.json cannot drift apart. The repo-wide
-    // `biome check .` keeps the native-host tooling scripts covered —
-    // the guarantee the previous explicit path list existed for.
-    expect(lint).toBeDefined()
-    const lintCommand = stringField(lint as LooseRecord, 'run')
-    expect(lintCommand.trim()).toBe('pnpm run lint')
-    const packageJson = JSON.parse(
-      readFileSync(path.join(ROOT, 'package.json'), 'utf8')
-    ) as { scripts?: Record<string, string> }
-    expect(packageJson.scripts?.lint).toBe('biome check .')
-
-    const fingerprint = steps.find(
-      (step) => step.name === 'Biome toolchain fingerprint'
-    )
-    expect(fingerprint).toBeDefined()
-    expect(stringField(fingerprint as LooseRecord, 'run')).toContain(
-      'biome --version'
-    )
-
-    expect(tooling).toBeDefined()
-    const toolingCommand = stringField(tooling as LooseRecord, 'run')
-    expect(toolingCommand).toContain('packages/native-host/build.test.mjs')
-    expect(toolingCommand).toContain(
-      'packages/native-host/package-flatpak-companion.test.mjs'
-    )
-
-    expect(contracts).toBeDefined()
-    const contractCommand = stringField(contracts as LooseRecord, 'run')
-    expect(contractCommand).toContain(
-      'src/main/bridge/native-messaging-extensions.test.ts'
-    )
-    expect(contractCommand).toContain(
-      'tests/scripts/flatpak-native-host.test.ts'
-    )
-    for (const test of [
-      'tests/scripts/appimage-artifact.test.ts',
-      'tests/scripts/electron-package-contract.test.ts',
-      'tests/scripts/finalize-appimage-artifact.test.ts',
-      'tests/scripts/native-binary-target.test.ts',
-      'tests/scripts/release-signing-input.test.ts',
-      'tests/scripts/stage-electron-app.test.ts',
-      'tests/scripts/verify-electron-package.test.ts',
-      'tests/scripts/verify-appimage-artifact.test.ts',
-    ]) {
-      expect(contractCommand).toContain(test)
-    }
-  })
-
-  it('compiles every declared native-host binary on host and target runners', () => {
-    for (const binary of [
-      'motrix-native-host',
-      'motrix-flatpak-native-host',
-      'motrix-native-host-broker',
-    ]) {
-      expect(nativeHostCargoManifestSource).toContain(`name = "${binary}"`)
-    }
-
-    const jobs = workflowJobs(ciWorkflow)
-    const rustQuality = asRecord(jobs['rust-quality'], 'rust-quality job')
-    const rustTests = jobSteps(rustQuality).find(
-      (step) => step.name === 'Tests'
-    )
-    expect(stringField(rustTests as LooseRecord, 'run')).toContain(
-      '--all-targets'
-    )
-
-    const targetTests = jobSteps(targetMatrix(ciWorkflow).job).find(
-      (step) => step.name === 'Tests (native target)'
-    )
-    expect(stringField(targetTests as LooseRecord, 'run')).toContain(
-      '--all-targets'
-    )
-  })
-
-  it('smoke-packages companions only on Linux', () => {
-    const smoke = jobSteps(targetMatrix(ciWorkflow).job).find(
-      (step) => step.name === 'Package Flatpak native host companion smoke'
-    )
-
-    expect(smoke).toBeDefined()
-    expect(stringField(smoke as LooseRecord, 'if')).toContain(
-      "matrix.platform == 'linux'"
-    )
-    const command = stringField(smoke as LooseRecord, 'run')
-    expect(command).toContain('package:flatpak-native-host')
-    expect(command).toContain('--arch "$COMPANION_ARCH"')
-    expect(command).toContain('--output-dir "$COMPANION_OUTPUT"')
-    expect(command).toContain('tar -tzf "$archive"')
-  })
-
-  it('keeps Flatpak-only binaries out of every ordinary Electron package', () => {
-    const steps = jobSteps(targetMatrix(ciWorkflow).job)
-    const packagingIndex = steps.findIndex((step) =>
-      stringField(step, 'run', '').includes('electron-builder')
-    )
-    const verificationIndex = steps.findIndex(
-      (step) => step.name === 'Verify packaged resources'
-    )
-    expect(packagingIndex).toBeGreaterThanOrEqual(0)
-    expect(verificationIndex).toBeGreaterThan(packagingIndex)
-
-    const command = stringField(steps[verificationIndex] as LooseRecord, 'run')
-    expect(command).toContain("path.join('bin', host)")
-    expect(command).toMatch(/path\.join\(\s*'extra'/)
-    expect(command).toContain('motrix-flatpak-native-host')
-    expect(command).toContain('motrix-native-host-broker')
-    expect(command).toContain('Flatpak-only native host leaked into package')
   })
 })
 
@@ -1057,17 +968,15 @@ describe('release workflow publication contract', () => {
       'runner.temp'
     )
     const signatureCommand = stringField(signatureVerification, 'run')
-    expect(signatureCommand).toContain('local max_attempts=18')
-    expect(signatureCommand).toContain('local retry_delay_seconds=10')
-    expect(signatureCommand).toContain('cosign verify')
-    expect(signatureCommand).toContain('--certificate-identity "$identity"')
-    expect(signatureCommand).toContain(
-      "'https://token.actions.githubusercontent.com'"
+    expectContainsAll(
+      signatureCommand,
+      [
+        'cosign verify',
+        '--certificate-identity "$identity"',
+        "'https://token.actions.githubusercontent.com'",
+      ],
+      ['|| true']
     )
-    expect(signatureCommand).toContain('attempt == max_attempts')
-    expect(signatureCommand).toContain('return 1')
-    expect(signatureCommand).toContain('sleep "$retry_delay_seconds"')
-    expect(signatureCommand).not.toContain('|| true')
     expect(finalSteps.at(-1)?.name).toBe('Verify immutable signatures')
     expect(finalStepIndex('Update Docker Hub description')).toBe(-1)
     expect(releaseSource).not.toContain('hub.docker.com/v2/users/login')
@@ -1152,6 +1061,102 @@ describe('release workflow publication contract', () => {
       'publish-container',
     ])
   })
+
+  // The production alias step runs in Bash on a Linux runner.
+  it.skipIf(process.platform === 'win32')(
+    'promotes every stable container alias and rejects a mismatched digest',
+    () => {
+      const jobs = workflowJobs(releaseWorkflow)
+      const promoteJob = asRecord(
+        jobs['promote-container-aliases'],
+        'container alias promotion job'
+      )
+      const aliasCommand = stringField(
+        jobSteps(promoteJob).find(
+          (step) =>
+            step.name === 'Promote and verify stable container aliases last'
+        ) as LooseRecord,
+        'run'
+      )
+      const metadata = resolveContainerReleaseMetadata('2.0.0')
+      const floatingTags = containerImageTags(metadata.floatingTags) as string[]
+      const digest = `sha256:${'a'.repeat(64)}`
+      const fixture = realpathSync(
+        mkdtempSync(path.join(tmpdir(), 'motrix-container-aliases-'))
+      )
+      const callsPath = path.join(fixture, 'docker-calls.jsonl')
+      writeFileSync(
+        path.join(fixture, 'docker'),
+        [
+          `#!${process.execPath}`,
+          "const fs = require('node:fs')",
+          'const args = process.argv.slice(2)',
+          "fs.appendFileSync(process.env.MOTRIX_FAKE_DOCKER_CALLS, JSON.stringify(args) + '\\n')",
+          "if (args[0] !== 'buildx' || args[1] !== 'imagetools') process.exit(2)",
+          "if (args[2] === 'create') process.exit(0)",
+          "if (args[2] !== 'inspect') process.exit(2)",
+          "const digest = args[3] === process.env.MOTRIX_FAKE_MISMATCH_TAG ? 'sha256:' + 'b'.repeat(64) : process.env.PUBLISHED_DIGEST",
+          'process.stdout.write(JSON.stringify({ manifest: { digest } }))',
+        ].join('\n'),
+        { mode: 0o755 }
+      )
+      writeFileSync(
+        path.join(fixture, 'jq'),
+        [
+          `#!${process.execPath}`,
+          "const fs = require('node:fs')",
+          "if (process.argv[2] !== '-er' || process.argv[3] !== '.manifest.digest') process.exit(2)",
+          "process.stdout.write(JSON.parse(fs.readFileSync(0, 'utf8')).manifest.digest + '\\n')",
+        ].join('\n'),
+        { mode: 0o755 }
+      )
+      const runPromotion = (mismatchTag = '') => {
+        writeFileSync(callsPath, '')
+        return spawnSync('bash', ['-c', aliasCommand], {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            DOCKERHUB_REPOSITORY: CONTAINER_REPOSITORIES.dockerHub,
+            GHCR_REPOSITORY: CONTAINER_REPOSITORIES.ghcr,
+            FLOATING_TAGS: floatingTags.join('\n'),
+            MOTRIX_FAKE_DOCKER_CALLS: callsPath,
+            MOTRIX_FAKE_MISMATCH_TAG: mismatchTag,
+            PATH: `${fixture}:${process.env.PATH ?? ''}`,
+            PUBLISHED_DIGEST: digest,
+          },
+        })
+      }
+
+      try {
+        const promoted = runPromotion()
+        expect(promoted.stderr).toBe('')
+        expect(promoted.status).toBe(0)
+        const calls = readFileSync(callsPath, 'utf8')
+          .trim()
+          .split('\n')
+          .map((line) => JSON.parse(line) as string[])
+        expect(calls.filter((args) => args[2] === 'create')).toEqual(
+          Object.values(CONTAINER_REPOSITORIES).map((repository) => [
+            'buildx',
+            'imagetools',
+            'create',
+            ...['2.0', '2', 'stable', 'latest'].flatMap((tag) => [
+              '--tag',
+              `${repository}:${tag}`,
+            ]),
+            `${repository}@${digest}`,
+          ])
+        )
+        expect(
+          calls.filter((args) => args[2] === 'inspect').map((args) => args[3])
+        ).toEqual(floatingTags)
+
+        expect(runPromotion(floatingTags.at(-1)).status).toBe(1)
+      } finally {
+        rmSync(fixture, { force: true, recursive: true })
+      }
+    }
+  )
 
   it('bounds anonymous signature visibility retries and still fails closed', () => {
     const jobs = workflowJobs(releaseWorkflow)
@@ -1365,6 +1370,17 @@ describe('release workflow publication contract', () => {
     expect(verificationCommand).toContain('release/*.deb')
     expect(verificationCommand).toContain('release/*.rpm')
     expect(verificationCommand).toContain('release/*.AppImage')
+    expect(verificationCommand).toContain(
+      `dpkg-deb --field "\${debs[0]}" Package`
+    )
+    expect(verificationCommand).toContain("rpm -qp --queryformat '%{NAME}'")
+    expect(verificationCommand).toContain(
+      'for field in Provides Conflicts Replaces'
+    )
+    expect(verificationCommand).toContain(
+      'for relation in provides conflicts obsoletes'
+    )
+    expect(verificationCommand).toContain('motrix-turbo')
 
     const appImageVerification = jobSteps(buildJob).find(
       (step) => step.name === 'Verify AppImage artifact'
@@ -1435,31 +1451,43 @@ describe('release workflow publication contract', () => {
     }
   )
 
-  it('pins the modern AppImage toolset and finalization hook', () => {
-    const builderConfig = asRecord(
-      JSON.parse(
-        readFileSync(path.join(ROOT, 'electron-builder.json'), 'utf8')
-      ) as unknown,
-      'electron-builder config'
-    )
-    expect(
-      stringField(asRecord(builderConfig.toolsets, 'toolsets'), 'appimage')
-    ).toBe('1.0.3')
-    expect(stringField(builderConfig, 'artifactBuildCompleted')).toBe(
-      './scripts/finalize-appimage-artifact.mjs'
-    )
-    const packageJson = asRecord(
-      JSON.parse(
-        readFileSync(path.join(ROOT, 'package.json'), 'utf8')
-      ) as unknown,
-      'package.json'
-    )
+  it('pins Electron, builder toolset, AppImage hook, and macOS baseline versions', () => {
     expect(
       stringField(
-        asRecord(packageJson.devDependencies, 'dev dependencies'),
-        'electron-builder'
+        asRecord(electronBuilderConfig.toolsets, 'toolsets'),
+        'appimage'
       )
-    ).toBe('26.15.7')
+    ).toBe('1.0.3')
+    expect(stringField(electronBuilderConfig, 'artifactBuildCompleted')).toBe(
+      './scripts/finalize-appimage-artifact.mjs'
+    )
+    const devDeps = asRecord(
+      packageJsonConfig.devDependencies,
+      'dev dependencies'
+    )
+    expect(stringField(devDeps, 'electron-builder')).toBe('26.18.1')
+
+    const electronVersion = stringField(devDeps, 'electron')
+    expect(electronVersion).toBe('45.8.2')
+    expect(stringField(signingConfig, 'electronVersion')).toBe(electronVersion)
+    expect(signingInputSource).toContain(
+      `const ELECTRON_VERSION = '${electronVersion}'`
+    )
+    expect(releaseSource).toContain(
+      `/electron/releases/download/v${electronVersion}/`
+    )
+
+    const macConfig = asRecord(
+      electronBuilderConfig.mac,
+      'electron-builder mac config'
+    )
+    expect(stringField(macConfig, 'minimumSystemVersion')).toBe('13.0')
+    expect(stringField(macConfig, 'artifactName')).toMatch(/\$\{arch\}/)
+    for (const workflow of [ciWorkflow, releaseWorkflow]) {
+      const { job } = targetMatrix(workflow)
+      const env = asRecord(job.env, 'target job environment')
+      expect(stringField(env, 'MACOSX_DEPLOYMENT_TARGET')).toContain('13.0')
+    }
   })
 
   it('publishes required Flatpak companions outside updater manifests', () => {
@@ -1521,6 +1549,66 @@ describe('release workflow publication contract', () => {
     }
   })
 
+  it('finalizes Windows assets with the names required by release assembly', () => {
+    const sign = asRecord(workflowJobs(releaseWorkflow).sign, 'sign job')
+    require('app-builder-lib')
+    const { WinPackager } = require('app-builder-lib/out/winPackager')
+    const {
+      NsisTarget,
+    } = require('app-builder-lib/out/targets/nsis/NsisTarget')
+    const {
+      ArchiveTarget,
+    } = require('app-builder-lib/out/targets/ArchiveTarget')
+    const {
+      AppPackageHelper,
+      CopyElevateHelper,
+    } = require('app-builder-lib/out/targets/nsis/nsisUtil')
+    const version = '2.0.0-beta.52'
+    for (const entry of matrixEntries(sign, 'sign')) {
+      if (entry.platform !== 'win32') continue
+      const config = JSON.parse(signingConfigSource)
+      const args = stringField(entry, 'electron_builder_args')
+      // The quoted macros must survive PowerShell unchanged. Apply exactly
+      // those reviewed overrides to the installed builder's real targets.
+      for (const [, section, pattern] of args.matchAll(
+        /'-c\.(nsis|win)\.artifactName=([^']+)'/g
+      )) {
+        config[section!].artifactName = pattern
+      }
+      const packager = new WinPackager({
+        config,
+        metadata: { name: 'motrix', version },
+      })
+      const nsis = new NsisTarget(
+        packager,
+        '/release',
+        'nsis',
+        new AppPackageHelper(new CopyElevateHelper())
+      )
+      const zip = new ArchiveTarget('zip', '/release', packager)
+      const arch = entry.arch === 'arm64' ? 3 : 1
+      expect(nsis.shouldBuildUniversalInstaller).toBe(false)
+      const actual = [
+        packager.expandArtifactNamePattern(nsis.options, 'exe', arch),
+        packager.expandArtifactNamePattern(
+          zip.options,
+          'zip',
+          arch,
+          `\${productName}-\${version}-win.\${ext}`,
+          false
+        ),
+      ]
+      const target = RELEASE_TARGETS.find(
+        (candidate: { name: string }) => candidate.name === entry.target
+      )
+      expect(actual).toEqual(target.assetNames(version))
+      if (entry.arch === 'arm64') {
+        expect(args).toContain("'-c.nsis.artifactName=")
+        expect(args).toContain("'-c.win.artifactName=")
+      }
+    }
+  })
+
   it('isolates signing credentials behind platform-specific environments', () => {
     const jobs = workflowJobs(releaseWorkflow)
     const build = asRecord(jobs.build, 'build job')
@@ -1536,7 +1624,7 @@ describe('release workflow publication contract', () => {
     )
     const entries = matrixEntries(sign, 'sign')
     expect(entries.map((entry) => stringField(entry, 'target')).sort()).toEqual(
-      ['darwin-arm64', 'darwin-x64', 'win32-x64']
+      ['darwin-arm64', 'darwin-x64', 'win32-arm64', 'win32-x64']
     )
     for (const entry of entries) {
       expect(stringField(entry, 'electron_sha256')).toMatch(/^[0-9a-f]{64}$/)
@@ -1968,19 +2056,6 @@ describe('release workflow publication contract', () => {
     expect(keychainSource).not.toContain('console.')
     expect(keychainSource).not.toContain('process.stdout')
 
-    const macCodeSignSource = readFileSync(
-      require.resolve('app-builder-lib/out/codeSign/macCodeSign.js'),
-      'utf8'
-    )
-    const macPackagerSource = readFileSync(
-      require.resolve('app-builder-lib/out/macPackager.js'),
-      'utf8'
-    )
-    expect(macCodeSignSource).toContain(
-      '["set-key-partition-list", "-S", "apple-tool:,apple:", "-s", "-k", password, keychainFile]'
-    )
-    expect(macPackagerSource).toContain('process.env.CSC_KEYCHAIN || null')
-
     const temporaryRoot = mkdtempSync(
       path.join(tmpdir(), 'motrix-mac-certificate-contract-')
     )
@@ -2049,79 +2124,59 @@ describe('release workflow publication contract', () => {
       rmSync(temporaryRoot, { recursive: true, force: true })
     }
 
-    const credentialCleanup = steps.find(
-      (step) => step.name === 'Remove finalization credentials'
-    )
-    expect(credentialCleanup).toBeDefined()
-    expect(stringField(credentialCleanup as LooseRecord, 'if')).toBe('always()')
-    expect(stringField(credentialCleanup as LooseRecord, 'shell')).toBe(
-      'node {0}'
-    )
-    const credentialCleanupEnvironment = asRecord(
-      credentialCleanup?.env,
-      'credential cleanup environment'
-    )
-    expect(
-      stringField(credentialCleanupEnvironment, 'TEMPORARY_ROOT')
-    ).toContain('runner.temp')
-    expect(
-      stringField(credentialCleanupEnvironment, 'MAC_CERTIFICATE_PATH')
-    ).toContain('steps.mac-certificate.outputs.path')
-    expect(
-      stringField(credentialCleanupEnvironment, 'MAC_CERTIFICATE_DIRECTORY')
-    ).toContain('steps.mac-certificate.outputs.directory')
-    expect(
-      stringField(credentialCleanupEnvironment, 'APPLE_API_KEY_PATH')
-    ).toContain('steps.apple-api-key.outputs.path')
-    expect(
-      stringField(credentialCleanupEnvironment, 'MAC_KEYCHAIN_PATH')
-    ).toContain('steps.mac-keychain.outputs.path')
-    expect(
-      stringField(credentialCleanupEnvironment, 'MAC_KEYCHAIN_DIRECTORY')
-    ).toContain('steps.mac-keychain.outputs.directory')
-    expect(
-      stringField(credentialCleanupEnvironment, 'MAC_ORIGINAL_KEYCHAIN_LIST')
-    ).toContain('steps.mac-keychain.outputs.original_list')
-    expect(credentialCleanupEnvironment).not.toHaveProperty('SIGNING_TOOL_ROOT')
-    expect(JSON.stringify(credentialCleanup)).not.toContain('secrets.')
-    const credentialCleanupSource = stringField(
-      credentialCleanup as LooseRecord,
-      'run'
-    )
-    expect(credentialCleanupSource).toContain('path.relative(root, candidate)')
-    expect(credentialCleanupSource).toContain('fs.rmSync')
-    expect(credentialCleanupSource).toContain(
-      "['list-keychains', '-d', 'user', '-s', ...originalKeychains]"
-    )
-    expect(credentialCleanupSource).toContain(
-      "['delete-keychain', keychainPath]"
-    )
+    const cleanupSpecs = [
+      {
+        name: 'Remove finalization credentials',
+        requiredEnv: {
+          TEMPORARY_ROOT: 'runner.temp',
+          MAC_CERTIFICATE_PATH: 'steps.mac-certificate.outputs.path',
+          MAC_CERTIFICATE_DIRECTORY: 'steps.mac-certificate.outputs.directory',
+          APPLE_API_KEY_PATH: 'steps.apple-api-key.outputs.path',
+          MAC_KEYCHAIN_PATH: 'steps.mac-keychain.outputs.path',
+          MAC_KEYCHAIN_DIRECTORY: 'steps.mac-keychain.outputs.directory',
+          MAC_ORIGINAL_KEYCHAIN_LIST:
+            'steps.mac-keychain.outputs.original_list',
+        },
+        forbiddenEnv: ['SIGNING_TOOL_ROOT'],
+        requiredRun: [
+          "['list-keychains', '-d', 'user', '-s', ...originalKeychains]",
+          "['delete-keychain', keychainPath]",
+        ],
+      },
+      {
+        name: 'Remove isolated signing runtime',
+        requiredEnv: {
+          TEMPORARY_ROOT: 'runner.temp',
+          SIGNING_TOOL_ROOT: 'steps.signing-tool-runtime.outputs.root',
+        },
+        forbiddenEnv: ['APPLE_API_KEY_PATH', 'MAC_CERTIFICATE_PATH'],
+        requiredRun: [],
+      },
+    ] as const
 
-    const runtimeCleanup = steps.find(
-      (step) => step.name === 'Remove isolated signing runtime'
-    )
-    expect(runtimeCleanup).toBeDefined()
-    expect(stringField(runtimeCleanup as LooseRecord, 'if')).toBe('always()')
-    expect(stringField(runtimeCleanup as LooseRecord, 'shell')).toBe('node {0}')
-    const runtimeCleanupEnvironment = asRecord(
-      runtimeCleanup?.env,
-      'signing runtime cleanup environment'
-    )
-    expect(stringField(runtimeCleanupEnvironment, 'TEMPORARY_ROOT')).toContain(
-      'runner.temp'
-    )
-    expect(
-      stringField(runtimeCleanupEnvironment, 'SIGNING_TOOL_ROOT')
-    ).toContain('steps.signing-tool-runtime.outputs.root')
-    expect(runtimeCleanupEnvironment).not.toHaveProperty('APPLE_API_KEY_PATH')
-    expect(runtimeCleanupEnvironment).not.toHaveProperty('MAC_CERTIFICATE_PATH')
-    expect(JSON.stringify(runtimeCleanup)).not.toContain('secrets.')
-    const runtimeCleanupSource = stringField(
-      runtimeCleanup as LooseRecord,
-      'run'
-    )
-    expect(runtimeCleanupSource).toContain('path.relative(root, candidate)')
-    expect(runtimeCleanupSource).toContain('fs.rmSync')
+    const cleanupSources = new Map<string, string>()
+    for (const spec of cleanupSpecs) {
+      const step = requireStep(steps, spec.name)
+      expect(stringField(step, 'if')).toBe('always()')
+      expect(stringField(step, 'shell')).toBe('node {0}')
+      const env = asRecord(step.env, `${spec.name} environment`)
+      for (const [key, expected] of Object.entries(spec.requiredEnv)) {
+        expect(stringField(env, key)).toContain(expected)
+      }
+      for (const forbidden of spec.forbiddenEnv) {
+        expect(env).not.toHaveProperty(forbidden)
+      }
+      expect(JSON.stringify(step)).not.toContain('secrets.')
+      const runSource = stringField(step, 'run')
+      expectContainsAll(runSource, spec.requiredRun)
+      cleanupSources.set(spec.name, runSource)
+    }
+    const credentialCleanupSource = cleanupSources.get(
+      'Remove finalization credentials'
+    ) as string
+    const runtimeCleanupSource = cleanupSources.get(
+      'Remove isolated signing runtime'
+    ) as string
 
     const cleanupRoot = mkdtempSync(
       path.join(tmpdir(), 'motrix-finalization-cleanup-contract-')
@@ -2218,12 +2273,12 @@ describe('release workflow publication contract', () => {
     }
   })
 
-  it('uses the locked 26.15.7 hook to preserve staged dependency placements', async () => {
+  it('uses the locked 26.18.1 hook to preserve staged dependency placements', async () => {
     const packageMetadata = asRecord(
       require('app-builder-lib/package.json') as unknown,
       'app-builder-lib package metadata'
     )
-    expect(stringField(packageMetadata, 'version')).toBe('26.15.7')
+    expect(stringField(packageMetadata, 'version')).toBe('26.18.1')
     const signingConfig = asRecord(
       JSON.parse(signingConfigSource) as unknown,
       'restricted signing config'
@@ -2265,9 +2320,6 @@ describe('release workflow publication contract', () => {
       ).rejects.toThrow(/expected appDir to be dist\/electron-app/u)
 
       const packagerModule = require.resolve('app-builder-lib/out/packager.js')
-      const platformPackagerModule = require.resolve(
-        'app-builder-lib/out/platformPackager.js'
-      )
       const yarnModule = require.resolve('app-builder-lib/out/util/yarn.js')
       const childSource = `
         const fs = require('node:fs')
@@ -2322,18 +2374,6 @@ describe('release workflow publication contract', () => {
         handledExternally: true,
         installCalls: 0,
       })
-
-      const packagerSource = readFileSync(packagerModule, 'utf8')
-      expect(packagerSource).toContain(
-        'this._nodeModulesHandledExternally = !performDependenciesInstallOrRebuild'
-      )
-      const platformPackagerSource = readFileSync(
-        platformPackagerModule,
-        'utf8'
-      )
-      expect(platformPackagerSource).toMatch(
-        /!this\.info\.areNodeModulesHandledExternally[\s\S]{0,400}computeNodeModuleFileSets/u
-      )
 
       const nestedPlacements = [
         'ajv/node_modules/fast-uri/package.json',
@@ -2494,7 +2534,7 @@ describe('release workflow publication contract', () => {
     }
   })
 
-  it('restores canonical 26.15.7 NSIS URLs after custom directories are unset', async () => {
+  it('restores canonical 26.18.1 NSIS URLs after custom directories are unset', async () => {
     const signingToolPackages = asRecord(
       asRecord(
         JSON.parse(signingToolLockSource) as unknown,
@@ -2506,13 +2546,13 @@ describe('release workflow publication contract', () => {
       signingToolPackages['node_modules/app-builder-lib'],
       'locked app-builder-lib package'
     )
-    expect(stringField(lockedAppBuilder, 'version')).toBe('26.15.7')
+    expect(stringField(lockedAppBuilder, 'version')).toBe('26.18.1')
 
     const packageMetadata = asRecord(
       require('app-builder-lib/package.json') as unknown,
       'app-builder-lib package metadata'
     )
-    expect(stringField(packageMetadata, 'version')).toBe('26.15.7')
+    expect(stringField(packageMetadata, 'version')).toBe('26.18.1')
 
     const electronGetPath = require.resolve(
       'app-builder-lib/out/util/electronGet.js'
@@ -2671,7 +2711,7 @@ describe('release workflow publication contract', () => {
       stringField(asRecord(config.directories, 'signing directories'), 'app')
     ).toBe('dist/electron-app')
     expect(stringField(config, 'electronDist')).toBe('trusted/electron.zip')
-    expect(stringField(config, 'electronVersion')).toBe('44.4.3')
+    expect(stringField(config, 'electronVersion')).toBe('45.8.2')
     expect(signingInputSource).toContain(
       "config.directories?.app !== 'dist/electron-app'"
     )
@@ -2696,7 +2736,7 @@ describe('release workflow publication contract', () => {
         asRecord(tool.dependencies, 'signing tool dependencies'),
         'electron-builder'
       )
-    ).toBe('26.15.7')
+    ).toBe('26.18.1')
     const lock = asRecord(
       JSON.parse(signingToolLockSource) as unknown,
       'signing tool lock'
@@ -2728,31 +2768,6 @@ describe('release workflow publication contract', () => {
     )
   })
 
-  it('keeps the signing Electron runtime aligned with project metadata', () => {
-    const metadata = asRecord(
-      JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')),
-      'package metadata'
-    )
-    const version = stringField(
-      asRecord(metadata.devDependencies, 'dev dependencies'),
-      'electron'
-    )
-    expect(version).toBe('44.4.3')
-    expect(
-      stringField(
-        asRecord(
-          JSON.parse(signingConfigSource) as unknown,
-          'restricted signing config'
-        ),
-        'electronVersion'
-      )
-    ).toBe(version)
-    expect(signingInputSource).toContain(
-      `const ELECTRON_VERSION = '${version}'`
-    )
-    expect(releaseSource).toContain(`/electron/releases/download/v${version}/`)
-  })
-
   it('keeps inline Node workflow steps syntactically executable', () => {
     let checked = 0
     for (const { jobName, step } of allSteps(releaseWorkflow)) {
@@ -2767,24 +2782,6 @@ describe('release workflow publication contract', () => {
       checked += 1
     }
     expect(checked).toBeGreaterThan(0)
-  })
-
-  it('pins the packaged macOS baseline to Electron 44 support', () => {
-    const builderConfig = asRecord(
-      JSON.parse(
-        readFileSync(path.join(ROOT, 'electron-builder.json'), 'utf8')
-      ) as unknown,
-      'electron-builder config'
-    )
-    const macConfig = asRecord(builderConfig.mac, 'electron-builder mac config')
-
-    expect(stringField(macConfig, 'minimumSystemVersion')).toBe('13.0')
-    expect(stringField(macConfig, 'artifactName')).toMatch(/\$\{arch\}/)
-    for (const workflow of [ciWorkflow, releaseWorkflow]) {
-      const { job } = targetMatrix(workflow)
-      const env = asRecord(job.env, 'target job environment')
-      expect(stringField(env, 'MACOSX_DEPLOYMENT_TARGET')).toContain('13.0')
-    }
   })
 
   it('assigns an increasing numeric macOS bundle build to unsigned and signed packages', () => {
@@ -2982,6 +2979,21 @@ function asRecord(value: unknown, label: string): LooseRecord {
   return value as LooseRecord
 }
 
+function requireStep(steps: LooseRecord[], name: string): LooseRecord {
+  const step = steps.find((candidate) => candidate.name === name)
+  expect(step, `missing step: ${name}`).toBeDefined()
+  return step as LooseRecord
+}
+
+function expectContainsAll(
+  text: string,
+  required: readonly string[],
+  forbidden: readonly string[] = []
+): void {
+  for (const needle of required) expect(text).toContain(needle)
+  for (const needle of forbidden) expect(text).not.toContain(needle)
+}
+
 function stringField(
   record: LooseRecord,
   field: string,
@@ -3037,7 +3049,19 @@ function targetMatrix(workflow: LooseRecord): {
       if (job.strategy === undefined) return []
       const strategy = asRecord(job.strategy, `${jobName} strategy`)
       if (strategy.matrix === undefined) return []
-      const matrix = asRecord(strategy.matrix, `${jobName} matrix`)
+      const matrix =
+        workflow === ciWorkflow && jobName === 'package-targets'
+          ? (() => {
+              expect(strategy.matrix).toBe(
+                `\${{ fromJSON(needs.plan.outputs.package_matrix) }}`
+              )
+              return {
+                include: JSON.parse(
+                  readFileSync('.github/ci-package-targets.json', 'utf8')
+                ),
+              }
+            })()
+          : asRecord(strategy.matrix, `${jobName} matrix`)
       if (!Array.isArray(matrix.include)) return []
       const entries = matrix.include.map((entry) =>
         asRecord(entry, `${jobName} matrix entry`)

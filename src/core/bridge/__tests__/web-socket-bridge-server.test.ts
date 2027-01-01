@@ -20,7 +20,11 @@ import {
 } from '@core/bridge/web-socket-bridge-server'
 import type { WebSocketLike } from '@core/bridge/web-socket-message-stream'
 import { BridgeReceiverError } from '@core/bridge-receiver/errors'
-import { ErrorCodes } from '@motrix/mdxp'
+import {
+  CancellationTokenSource,
+  ErrorCodes,
+  type MediaFormatsResult,
+} from '@motrix/mdxp'
 import type { ClientIdentity } from '@shared/protocol/bridge'
 import { EngineState } from '@shared/types/engine'
 import { TaskStatus } from '@shared/types/task'
@@ -42,6 +46,7 @@ import {
 } from './fakes'
 import {
   initializeParams,
+  installationSessionKey,
   mdxpOverChannel,
   pairAndExchange,
 } from './mbp1-client'
@@ -278,6 +283,11 @@ describe('WebSocketBridgeServer.start() bind guard', () => {
 
 function makeFakeReadDeps(): ReadHandlerDeps {
   return {
+    getDownloadDirectories: async () => ({
+      defaultSaveDir: '/downloads',
+      favorites: [],
+      recent: [],
+    }),
     taskManager: {
       getAll: () => [],
       getById: () => undefined,
@@ -369,6 +379,10 @@ describe('WebSocketBridgeServer – v1 control-plane over WS', () => {
       initializeParams(EXTENSION_ID)
     )
     expect(initialized.capabilities.taskReveal).toBe(true)
+    expect(initialized.capabilities.downloadDirectories).toBe(true)
+    await expect(conn.sendRequest('download/directories', {})).resolves.toEqual(
+      { defaultSaveDir: '/downloads', favorites: [], recent: [] }
+    )
     conn.sendNotification('motrix/initialized', undefined as never)
 
     // task/list reaches the dispatcher and returns its shape.
@@ -396,6 +410,270 @@ describe('WebSocketBridgeServer – v1 control-plane over WS', () => {
 
     conn.dispose()
     paired.wire.ws.close()
+  })
+
+  it('accepts IP and local download URLs on the paired wire', async () => {
+    const submitDownload = vi.fn(async () => ({ taskId: 'local-download' }))
+    server.setHandlers({ submitDownload })
+    const paired = await pairAndExchange({
+      port,
+      origin: ORIGIN,
+      browser: 'chromium',
+      claimedExtensionId: EXTENSION_ID,
+      code: () => mbp1.dialogs.latestCode(),
+    })
+    const conn = mdxpOverChannel(paired.wire, paired.channel)
+    const paramsFor = (url: string) => ({
+      source: {
+        pageUrl: 'http://172.16.50.14/',
+        pageTitle: 'Local downloads',
+        detectedAt: 0,
+      },
+      selection: {
+        kind: 'direct' as const,
+        primary: {
+          url,
+          headers: {},
+          cookies: [],
+          refererPolicy: 'strict-origin-when-cross-origin',
+        },
+      },
+      meta: { suggestedFilename: 'file.zip', qualityLabel: '' },
+    })
+    try {
+      await conn.sendRequest(
+        'motrix/initialize',
+        initializeParams(EXTENSION_ID)
+      )
+      conn.sendNotification('motrix/initialized', undefined)
+      const urls = [
+        'http://172.16.50.14/My%20Files/file.zip?token=a%2Bb',
+        'https://192.168.1.10:8443/file.zip',
+        'http://[::1]:8080/file.zip',
+        'http://localhost:8080/file.zip',
+        'http://nas/file.zip',
+      ]
+      for (const url of urls) {
+        await expect(
+          conn.sendRequest('download/submit', paramsFor(url))
+        ).resolves.toEqual({ taskId: 'local-download' })
+        expect(submitDownload).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            selection: expect.objectContaining({
+              primary: expect.objectContaining({ url }),
+            }),
+          }),
+          expect.anything()
+        )
+      }
+      for (const url of ['file:///tmp/file.zip', 'ftp://nas/file.zip']) {
+        await expect(
+          conn.sendRequest('download/submit', paramsFor(url))
+        ).rejects.toMatchObject({ code: ErrorCodes.InvalidParams })
+      }
+      expect(submitDownload).toHaveBeenCalledTimes(urls.length)
+    } finally {
+      conn.dispose()
+      paired.wire.ws.close()
+    }
+  })
+
+  it('preserves directory rejections and schema failures on the paired wire', async () => {
+    const submitDownload = vi.fn(async () => {
+      throw {
+        code: ErrorCodes.InvalidParams,
+        message: 'Download directory is unavailable',
+        data: { appCode: 'download-directory-unavailable' },
+      }
+    })
+    server.setHandlers({ submitDownload })
+    const paired = await pairAndExchange({
+      port,
+      origin: ORIGIN,
+      browser: 'chromium',
+      claimedExtensionId: EXTENSION_ID,
+      code: () => mbp1.dialogs.latestCode(),
+    })
+    const conn = mdxpOverChannel(paired.wire, paired.channel)
+    try {
+      await conn.sendRequest(
+        'motrix/initialize',
+        initializeParams(EXTENSION_ID)
+      )
+      conn.sendNotification('motrix/initialized', undefined)
+      const params = {
+        source: {
+          pageUrl: 'https://example.test',
+          pageTitle: '',
+          detectedAt: 0,
+        },
+        selection: {
+          kind: 'magnet' as const,
+          uri: 'magnet:?xt=urn:btih:0123456789012345678901234567890123456789',
+        },
+        meta: { suggestedFilename: '', qualityLabel: '' },
+        saveDir: '/stale',
+      }
+      await expect(
+        conn.sendRequest('download/submit', params)
+      ).rejects.toMatchObject({
+        code: ErrorCodes.InvalidParams,
+        data: { appCode: 'download-directory-unavailable' },
+      })
+      await expect(
+        conn.sendRequest('download/submit', {
+          ...params,
+          saveDir: '/bad\0path',
+        })
+      ).rejects.toMatchObject({ code: ErrorCodes.InvalidParams })
+      expect(submitDownload).toHaveBeenCalledTimes(1)
+    } finally {
+      conn.dispose()
+      paired.wire.ws.close()
+    }
+  })
+
+  it('advertises and validates media/formats only for a ready paired extension', async () => {
+    const listMediaFormats = vi.fn(
+      async (_params: { url: string }): Promise<MediaFormatsResult> => ({
+        available: true,
+        entries: [
+          {
+            key: '1080p',
+            kind: 'video' as const,
+            label: '1080p',
+            height: 1080,
+          },
+        ],
+      })
+    )
+    server.setHandlers({ listMediaFormats })
+    const paired = await pairAndExchange({
+      port,
+      origin: ORIGIN,
+      browser: 'chromium',
+      claimedExtensionId: EXTENSION_ID,
+      code: () => mbp1.dialogs.latestCode(),
+    })
+    const conn = mdxpOverChannel(paired.wire, paired.channel)
+    try {
+      const initialized = await conn.sendRequest(
+        'motrix/initialize',
+        initializeParams(EXTENSION_ID)
+      )
+      expect(initialized.capabilities.mediaFormats).toBe(true)
+      await expect(
+        conn.sendRequest('media/formats', { url: 'https://x.example/listing' })
+      ).rejects.toMatchObject({ code: ErrorCodes.PermissionDenied })
+      expect(listMediaFormats).not.toHaveBeenCalled()
+      conn.sendNotification('motrix/initialized', undefined)
+
+      await expect(
+        conn.sendRequest('media/formats', { url: 'https://x.example/listing' })
+      ).resolves.toEqual({
+        available: true,
+        entries: [
+          { key: '1080p', kind: 'video', label: '1080p', height: 1080 },
+        ],
+      })
+      expect(listMediaFormats).toHaveBeenCalledWith(
+        { url: 'https://x.example/listing' },
+        expect.objectContaining({
+          identity: expect.objectContaining({ kind: 'extension' }),
+        })
+      )
+
+      // Params ride the published Zod schema — a bogus shape is rejected with
+      // InvalidParams before the handler ever runs.
+      await expect(
+        conn.sendRequest('media/formats', { url: 123 } as never)
+      ).rejects.toMatchObject({ code: ErrorCodes.InvalidParams })
+      expect(listMediaFormats).toHaveBeenCalledTimes(1)
+    } finally {
+      conn.dispose()
+      paired.wire.ws.close()
+    }
+  })
+
+  it('propagates wire cancellation without replaying or sharing format queries', async () => {
+    const started = Promise.withResolvers<void>()
+    let cancelled = false
+    const listMediaFormats = vi.fn(
+      (_params, ctx) =>
+        new Promise<MediaFormatsResult>((resolve) => {
+          ctx.requestSignal.addEventListener(
+            'abort',
+            () => {
+              cancelled = true
+              resolve({ available: false, reason: 'cancelled', entries: [] })
+            },
+            { once: true }
+          )
+          started.resolve()
+        })
+    )
+    server.setHandlers({ listMediaFormats })
+    const paired = await pairAndExchange({
+      port,
+      origin: ORIGIN,
+      browser: 'chromium',
+      claimedExtensionId: EXTENSION_ID,
+      code: () => mbp1.dialogs.latestCode(),
+    })
+    const conn = mdxpOverChannel(paired.wire, paired.channel)
+    const token = new CancellationTokenSource()
+    try {
+      await conn.sendRequest(
+        'motrix/initialize',
+        initializeParams(EXTENSION_ID)
+      )
+      conn.sendNotification('motrix/initialized', undefined)
+      const pending = conn.sendRequest(
+        'media/formats',
+        { url: 'https://example.com/watch' },
+        token.token
+      )
+      const rejected = expect(pending).rejects.toMatchObject({
+        code: ErrorCodes.RequestCancelled,
+      })
+      await started.promise
+      await expect(
+        conn.sendRequest('media/formats', { url: 'https://example.com/watch' })
+      ).rejects.toMatchObject({ code: ErrorCodes.RateLimited })
+      token.cancel()
+      await rejected
+      expect(cancelled).toBe(true)
+      expect(listMediaFormats).toHaveBeenCalledTimes(1)
+    } finally {
+      token.dispose()
+      conn.dispose()
+      paired.wire.ws.close()
+    }
+  })
+
+  it('media/formats is MethodNotFound when no handler is registered', async () => {
+    const paired = await pairAndExchange({
+      port,
+      origin: ORIGIN,
+      browser: 'chromium',
+      claimedExtensionId: EXTENSION_ID,
+      code: () => mbp1.dialogs.latestCode(),
+    })
+    const conn = mdxpOverChannel(paired.wire, paired.channel)
+    try {
+      const initialized = await conn.sendRequest(
+        'motrix/initialize',
+        initializeParams(EXTENSION_ID)
+      )
+      expect(initialized.capabilities.mediaFormats).toBe(false)
+      conn.sendNotification('motrix/initialized', undefined)
+      await expect(
+        conn.sendRequest('media/formats', { url: 'https://x.example/v' })
+      ).rejects.toMatchObject({ code: -32601 })
+    } finally {
+      conn.dispose()
+      paired.wire.ws.close()
+    }
   })
 
   it('refreshes live capabilities and preserves a missing-media rejection on the authenticated wire', async () => {
@@ -510,7 +788,7 @@ class FakeExtensionSocket extends EventEmitter {
 describe('WebSocketBridgeServer.adoptAuthenticatedSession — envelope fault close codes', () => {
   let server: WebSocketBridgeServer
   const KEY = new Uint8Array(32).fill(3)
-  const CREDENTIAL_ID = 'credential-used-by-this-transport'
+  let credentialId: string
   const IDENTITY = {
     kind: 'extension' as const,
     browser: 'chromium' as const,
@@ -523,6 +801,17 @@ describe('WebSocketBridgeServer.adoptAuthenticatedSession — envelope fault clo
 
   beforeEach(async () => {
     authenticated = []
+    const wiring = await makeMbp1TestWiring([['chromium', EXTENSION_ID]])
+    const offered = await wiring.options.credentials.offerProvisional(
+      {
+        browser: 'chromium',
+        verifiedOrigin: ORIGIN,
+        clientInstallationId: 'install-1',
+      },
+      'official'
+    )
+    credentialId = offered.credentialId
+    await wiring.options.credentials.commitFromPair(credentialId)
     server = new WebSocketBridgeServer({
       pairing: makeStatefulFakePairing(),
       registry: makeFakeRegistry(),
@@ -530,6 +819,7 @@ describe('WebSocketBridgeServer.adoptAuthenticatedSession — envelope fault clo
       runtime: 'electron',
       ffmpegAvailable: true,
       localToken: 'test-token',
+      ...wiring.options,
       onExtensionAuthenticated: (identity, credentialId) => {
         authenticated.push({ identity, credentialId })
       },
@@ -552,7 +842,7 @@ describe('WebSocketBridgeServer.adoptAuthenticatedSession — envelope fault clo
         // EnvelopeLimitError before it even looks at the frame's contents.
         opener: new EnvelopeOpener(KEY, DIR_C2S, MAX_ENVELOPE_FRAMES),
       },
-      CREDENTIAL_ID
+      credentialId
     )
 
     ws.emit('message', Buffer.alloc(8 + 16), true)
@@ -569,7 +859,7 @@ describe('WebSocketBridgeServer.adoptAuthenticatedSession — envelope fault clo
         sealer: new EnvelopeSealer(KEY, DIR_S2C),
         opener: new EnvelopeOpener(KEY, DIR_C2S),
       },
-      CREDENTIAL_ID
+      credentialId
     )
 
     // §10: a text frame after channel activation is a protocol violation.
@@ -591,9 +881,11 @@ describe('WebSocketBridgeServer.adoptAuthenticatedSession — envelope fault clo
         sealer: new EnvelopeSealer(KEY, DIR_S2C, MAX_ENVELOPE_FRAMES),
         opener: new EnvelopeOpener(KEY, DIR_C2S),
       },
-      CREDENTIAL_ID
+      credentialId
     )
-    const session = server.getSession(`chromium:${EXTENSION_ID}`)
+    const session = server.getSession(
+      installationSessionKey(`chrome-extension://${EXTENSION_ID}`)
+    )
     if (!session) throw new Error('session was not registered')
 
     expect(() => session.envelope.send('{"jsonrpc":"2.0"}')).toThrow(
@@ -615,9 +907,11 @@ describe('WebSocketBridgeServer.adoptAuthenticatedSession — envelope fault clo
         sealer: new EnvelopeSealer(KEY, DIR_S2C),
         opener: new EnvelopeOpener(KEY, DIR_C2S),
       },
-      CREDENTIAL_ID
+      credentialId
     )
-    const session = server.getSession(`chromium:${EXTENSION_ID}`)
+    const session = server.getSession(
+      installationSessionKey(`chrome-extension://${EXTENSION_ID}`)
+    )
     if (!session) throw new Error('session was not registered')
 
     expect(() =>
@@ -639,11 +933,11 @@ describe('WebSocketBridgeServer.adoptAuthenticatedSession — envelope fault clo
         sealer: new EnvelopeSealer(KEY, DIR_S2C),
         opener: new EnvelopeOpener(KEY, DIR_C2S),
       },
-      CREDENTIAL_ID
+      credentialId
     )
 
     expect(authenticated).toEqual([
-      { identity: IDENTITY, credentialId: CREDENTIAL_ID },
+      { identity: IDENTITY, credentialId: credentialId },
     ])
   })
 })

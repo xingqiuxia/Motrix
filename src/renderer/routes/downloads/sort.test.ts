@@ -1,8 +1,10 @@
 import {
   makeDefaultBtExtension,
+  TaskKind,
   TaskStatus,
   TaskType,
 } from '@shared/types/task'
+import { makeMediaProgress } from '@test-utils/media-progress'
 import { makeDownloadTask } from '@test-utils/task'
 import { describe, expect, it } from 'vitest'
 import {
@@ -132,6 +134,38 @@ describe('download sorting', () => {
     expect(tasks.map((task) => task.id)).toEqual(['ten', 'two', 'same'])
   })
 
+  it('sorts active media by transfer size alongside final file sizes, with unknown sizes last', () => {
+    const media = makeMediaProgress({
+      download: {
+        progress: 0,
+        completedParts: 0,
+        totalParts: 2,
+        totalBytes: 2000,
+      },
+    })
+    const active = makeDownloadTask({
+      id: 'active',
+      kind: TaskKind.Mux,
+      mediaProgress: media,
+    })
+    const tasks = [
+      makeDownloadTask({ id: 'file', sizeWhenDone: 1500 }),
+      { ...active, id: 'missing', mediaProgress: undefined },
+      {
+        ...active,
+        id: 'merged',
+        status: TaskStatus.Completed,
+        mediaProgress: { ...media, outputBytes: 1000 },
+      },
+      active,
+    ]
+    expect(
+      sortTasks(tasks, { column: 'size', direction: 'desc' }, 'en-US').map(
+        (t) => t.id
+      )
+    ).toEqual(['active', 'file', 'merged', 'missing'])
+  })
+
   it.each([
     'size',
     'progress',
@@ -145,6 +179,7 @@ describe('download sorting', () => {
       const tasks = [
         makeDownloadTask({
           id: 'high',
+          type: column === 'up' ? TaskType.Bt : TaskType.Http,
           sizeWhenDone: 1_000_000,
           totalBytes: 1,
           progress: 0.805,
@@ -155,6 +190,7 @@ describe('download sorting', () => {
         }),
         makeDownloadTask({
           id: 'low',
+          type: column === 'up' ? TaskType.Bt : TaskType.Http,
           sizeWhenDone: 2_000,
           totalBytes: 10_000_000,
           progress: 0.804,
@@ -224,18 +260,27 @@ describe('download sorting', () => {
         makeDownloadTask({
           id: 'completed',
           status: TaskStatus.Completed,
+          type: TaskType.Bt,
           downloadSpeed: 100_000,
           uploadSpeed: 100_000,
         }),
-        makeDownloadTask({ id: 'zero' }),
-        makeDownloadTask({ id: 'live', downloadSpeed: 100, uploadSpeed: 100 }),
+        makeDownloadTask({ id: 'zero', type: TaskType.Bt }),
+        makeDownloadTask({
+          id: 'live',
+          type: TaskType.Bt,
+          downloadSpeed: 100,
+          uploadSpeed: 100,
+        }),
       ]
       for (const direction of ['asc', 'desc'] as const) {
         expect(
           sortTasks(tasks, { column, direction }, 'en-US').map(
             (task) => task.id
           )
-        ).toEqual(['live', 'completed', 'zero'])
+        ).toEqual([
+          ...(direction === 'asc' ? ['zero', 'live'] : ['live', 'zero']),
+          'completed',
+        ])
       }
     }
   )
@@ -263,6 +308,40 @@ describe('download sorting', () => {
       ).map((task) => task.id)
     ).toEqual(['http', 'torrent', 'magnet'])
   })
+
+  it.each(['asc', 'desc'] as const)(
+    'keeps inactive connections last in %s order while retaining live zero peers',
+    (direction) => {
+      const tasks = [
+        makeDownloadTask({
+          id: 'paused',
+          status: TaskStatus.Paused,
+          connections: 100,
+        }),
+        makeDownloadTask({
+          id: 'completed',
+          type: TaskType.Bt,
+          status: TaskStatus.Completed,
+          bt: makeDefaultBtExtension({ peers: 100 }),
+        }),
+        makeDownloadTask({ id: 'http', connections: 10 }),
+        makeDownloadTask({
+          id: 'zero',
+          type: TaskType.Bt,
+          bt: makeDefaultBtExtension(),
+        }),
+      ]
+      expect(
+        sortTasks(tasks, { column: 'connections', direction }, 'en-US').map(
+          (task) => task.id
+        )
+      ).toEqual([
+        ...(direction === 'asc' ? ['zero', 'http'] : ['http', 'zero']),
+        'paused',
+        'completed',
+      ])
+    }
+  )
 
   it('groups statuses in lifecycle order', () => {
     const statuses = [

@@ -1,5 +1,18 @@
+import { MiddleEllipsis } from '@renderer/components/desktop-kit/middle-ellipsis'
 import type { VirtualListHandle } from '@renderer/components/desktop-kit/virtual-list/types'
 import { VirtualList } from '@renderer/components/desktop-kit/virtual-list/virtual-list'
+import {
+  AdjustIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  CloseIcon,
+  DocumentIcon,
+  EditIcon,
+  FavoriteIcon,
+  FolderIcon,
+  ParentFolderIcon,
+  RefreshIcon,
+} from '@renderer/components/icons'
 import { Button } from '@renderer/components/ui/button'
 import {
   Dialog,
@@ -33,17 +46,7 @@ import {
   __webPathPickerBus,
   type PickRequest,
 } from '@renderer/platform/web-services'
-import {
-  ArrowUp,
-  ChevronLeft,
-  ChevronRight,
-  Folder,
-  Pencil,
-  RefreshCw,
-  SlidersHorizontal,
-  Star,
-  X,
-} from 'lucide-react'
+import { truncatePath } from '@shared/lib/path-display'
 import {
   type KeyboardEvent,
   memo,
@@ -109,7 +112,11 @@ export function WebDirectoryPickerDialog() {
           setSession(null)
           __webPathPickerBus.resolve(request.id, value)
           restoreOpener(request)
-        }
+        },
+        undefined,
+        undefined,
+        request.file,
+        request.readDirectory
       )
       current.current = { request, controller }
       setSession(current.current)
@@ -157,7 +164,11 @@ function PickerSession({ request, controller }: Session) {
   )
   const locked = state.busy !== null || state.editor !== null
   const creating = state.busy === 'create'
-  const target = state.selected ?? state.listing?.path
+  const target = controller.target
+  const errorText = (code: string) =>
+    t(
+      `directoryPicker.${request.file && !state.editor && ['invalidPath', 'outsideRoots', 'notFound', 'permissionDenied', 'invalidName', 'tooLarge'].includes(code) ? 'fileErrors' : 'errors'}.${code}`
+    )
   const unknown =
     !!state.listing && state.unknownParents.includes(state.listing.path)
   const groups = useMemo(() => {
@@ -391,7 +402,7 @@ function PickerSession({ request, controller }: Session) {
       (!mac && plain && event.key === 'Enter')
     ) {
       event.preventDefault()
-      if (!event.repeat && state.selected) controller.navigate(state.selected)
+      if (!event.repeat && state.selected) controller.openEntry(state.selected)
     } else if (mac && plain && event.key === 'Enter') {
       event.preventDefault()
       if (!event.repeat) void controller.confirm()
@@ -516,13 +527,21 @@ function PickerSession({ request, controller }: Session) {
                           }
                         >
                           {group.id === 'favorites' ? (
-                            <Star className="size-4 shrink-0 text-muted-foreground" />
+                            <FavoriteIcon className="size-4 shrink-0 text-muted-foreground" />
                           ) : (
-                            <Folder className="size-4 shrink-0 text-muted-foreground" />
+                            <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
                           )}
-                          <span dir="ltr" className="truncate whitespace-pre">
-                            {entry.name}
-                          </span>
+                          {entry.name === entry.path ? (
+                            <MiddleEllipsis
+                              text={entry.path}
+                              maxChars={48}
+                              className="font-sans!"
+                            />
+                          ) : (
+                            <span dir="ltr" className="truncate whitespace-pre">
+                              {entry.name}
+                            </span>
+                          )}
                         </Button>
                       ))}
                     </div>
@@ -539,10 +558,20 @@ function PickerSession({ request, controller }: Session) {
         >
           <div className="relative shrink-0 space-y-0.5 px-3 pt-3 pb-2 pe-11">
             <DialogTitle className="text-[13px]">
-              {t('directoryPicker.title')}
+              {t(
+                request.file
+                  ? request.file.kind === 'open'
+                    ? 'directoryPicker.openFileTitle'
+                    : 'directoryPicker.saveFileTitle'
+                  : 'directoryPicker.title'
+              )}
             </DialogTitle>
             <DialogDescription className="sr-only">
-              {t('directoryPicker.description')}
+              {t(
+                request.file
+                  ? 'directoryPicker.fileDescription'
+                  : 'directoryPicker.description'
+              )}
             </DialogDescription>
             <DialogClose
               render={
@@ -550,12 +579,12 @@ function PickerSession({ request, controller }: Session) {
                   variant="ghost"
                   size="icon-sm"
                   disabled={creating}
-                  aria-label={t('chrome.close')}
-                  className="absolute top-2 right-2"
+                  aria-label={t('common.close')}
+                  className="absolute top-2 end-2"
                 />
               }
             >
-              <X />
+              <CloseIcon />
             </DialogClose>
           </div>
           <div
@@ -571,7 +600,7 @@ function PickerSession({ request, controller }: Session) {
               disabled={locked || state.historyIndex <= 0}
               onClick={() => controller.history(-1)}
             >
-              <ChevronLeft />
+              <ChevronLeftIcon />
             </Button>
             <Button
               variant="ghost"
@@ -584,7 +613,7 @@ function PickerSession({ request, controller }: Session) {
               }
               onClick={() => controller.history(1)}
             >
-              <ChevronRight />
+              <ChevronRightIcon />
             </Button>
             <Button
               variant="ghost"
@@ -595,7 +624,7 @@ function PickerSession({ request, controller }: Session) {
               disabled={locked || !state.listing?.parentPath}
               onClick={() => controller.up()}
             >
-              <ArrowUp />
+              <ParentFolderIcon />
             </Button>
             <div className="flex min-w-0 flex-1 items-center gap-1">
               {editor?.kind === 'path' ? (
@@ -702,7 +731,7 @@ function PickerSession({ request, controller }: Session) {
                     className="size-6 shrink-0"
                     onClick={() => controller.editPath()}
                   >
-                    <Pencil />
+                    <EditIcon />
                   </Button>
                 </InputGroup>
               )}
@@ -735,7 +764,9 @@ function PickerSession({ request, controller }: Session) {
                 aria-busy={state.favoriteBusy}
                 onClick={() => void controller.toggleFavorite()}
               >
-                <Star className={favorite ? 'fill-current' : undefined} />
+                <FavoriteIcon
+                  className={favorite ? 'fill-current' : undefined}
+                />
               </Button>
             )}
             <Button
@@ -747,7 +778,7 @@ function PickerSession({ request, controller }: Session) {
               disabled={locked}
               onClick={() => controller.refresh()}
             >
-              <RefreshCw
+              <RefreshIcon
                 className={
                   state.busy === 'navigate'
                     ? 'animate-spin motion-reduce:animate-none'
@@ -780,7 +811,7 @@ function PickerSession({ request, controller }: Session) {
                 aria-label={t('directoryPicker.viewOptions')}
                 title={t('directoryPicker.viewOptions')}
               >
-                <SlidersHorizontal />
+                <AdjustIcon />
               </DropdownMenuTrigger>
               <DropdownMenuContent
                 align="end"
@@ -917,8 +948,12 @@ function PickerSession({ request, controller }: Session) {
                                 key={entry.path}
                                 value={entry.path}
                                 disabled={locationPending(entry.path)}
+                                title={entry.path}
+                                aria-label={entry.name}
                               >
-                                {entry.name}
+                                {entry.name === entry.path
+                                  ? truncatePath(entry.path, 48)
+                                  : entry.name}
                               </option>
                             ))}
                           </optgroup>
@@ -944,7 +979,7 @@ function PickerSession({ request, controller }: Session) {
                         controller.refreshLocations()
                       }}
                     >
-                      {t('directoryPicker.retry')}
+                      {t('common.retry')}
                     </Button>
                   </div>
                 )}
@@ -959,7 +994,7 @@ function PickerSession({ request, controller }: Session) {
                 {editor?.kind === 'name' && (
                   <div className="shrink-0 space-y-2 border-b px-3 py-2">
                     <div className="flex items-center gap-2">
-                      <Folder className="size-4 shrink-0 text-muted-foreground" />
+                      <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
                       <Input
                         ref={editorRef}
                         aria-label={t('directoryPicker.folderName')}
@@ -1012,16 +1047,14 @@ function PickerSession({ request, controller }: Session) {
                     role="alert"
                     className="flex shrink-0 items-center gap-2 px-3 py-2 text-xs text-destructive"
                   >
-                    <p className="flex-1">
-                      {t(`directoryPicker.errors.${state.error}`)}
-                    </p>
+                    <p className="flex-1">{errorText(state.error)}</p>
                     <Button
                       variant="outline"
                       size="sm"
                       disabled={locked}
                       onClick={() => controller.refresh()}
                     >
-                      {t('directoryPicker.retry')}
+                      {t('common.retry')}
                     </Button>
                   </div>
                 )}
@@ -1057,6 +1090,36 @@ function PickerSession({ request, controller }: Session) {
             </ScrollAreaViewport>
             <ScrollBar />
           </ScrollArea>
+          {request.file?.kind === 'save' && (
+            <label
+              htmlFor={`${id}-file-name`}
+              className="flex shrink-0 items-center gap-2 border-t px-3 py-2 text-xs"
+            >
+              {t('directoryPicker.fileName')}
+              <Input
+                id={`${id}-file-name`}
+                value={state.fileName}
+                disabled={locked}
+                maxLength={255}
+                onChange={(event) => controller.setFileName(event.target.value)}
+                onKeyDown={(event) => {
+                  if (
+                    event.key === 'Enter' &&
+                    !event.nativeEvent.isComposing &&
+                    !event.repeat &&
+                    !event.ctrlKey &&
+                    !event.metaKey &&
+                    !event.altKey
+                  ) {
+                    event.preventDefault()
+                    void controller.confirm()
+                  }
+                }}
+                dir="ltr"
+                className="h-8 min-w-0 flex-1"
+              />
+            </label>
+          )}
           <div className="flex min-w-0 shrink-0 items-start border-t px-3 pt-2 text-[11px]">
             <ScrollArea className="directory-picker-target min-w-0 flex-1">
               <ScrollAreaViewport
@@ -1065,7 +1128,11 @@ function PickerSession({ request, controller }: Session) {
               >
                 <ScrollAreaContent>
                   <output
-                    aria-label={t('directoryPicker.selectedPath')}
+                    aria-label={t(
+                      request.file
+                        ? 'directoryPicker.selectedFilePath'
+                        : 'directoryPicker.selectedPath'
+                    )}
                     dir="ltr"
                     className="block break-all whitespace-pre-wrap"
                     data-testid="directory-picker-target"
@@ -1103,7 +1170,13 @@ function PickerSession({ request, controller }: Session) {
                 disabled={locked || !target}
                 onClick={() => void controller.confirm()}
               >
-                {t('directoryPicker.selectFolder')}
+                {t(
+                  request.file
+                    ? request.file.kind === 'open'
+                      ? 'directoryPicker.selectFile'
+                      : 'directoryPicker.saveFile'
+                    : 'directoryPicker.selectFolder'
+                )}
               </Button>
             </div>
           </div>
@@ -1151,7 +1224,9 @@ const DirectoryEntries = memo(function DirectoryEntries({
       containerProps={{
         role: 'listbox',
         tabIndex: 0,
-        'aria-label': t('directoryPicker.folders'),
+        'aria-label': t(
+          controller.file ? 'directoryPicker.files' : 'directoryPicker.folders'
+        ),
         'aria-activedescendant':
           activeIndex >= 0 ? `${id}-option-${activeIndex}` : undefined,
         'aria-busy': !!busy,
@@ -1168,7 +1243,11 @@ const DirectoryEntries = memo(function DirectoryEntries({
           {busy
             ? t('directoryPicker.loading')
             : hasListing
-              ? t('directoryPicker.empty')
+              ? t(
+                  controller.file
+                    ? 'directoryPicker.emptyFiles'
+                    : 'directoryPicker.empty'
+                )
               : ''}
         </p>
       )}
@@ -1196,12 +1275,19 @@ const DirectoryEntries = memo(function DirectoryEntries({
             listRef.current?.focus({ preventScroll: true })
           }}
           onClick={() => controller.select(item.path)}
-          onDoubleClick={() => controller.navigate(item.path)}
+          onDoubleClick={() => controller.openEntry(item.path)}
         >
-          <Folder
-            aria-hidden
-            className="size-4 shrink-0 text-muted-foreground"
-          />
+          {item.kind === 'file' ? (
+            <DocumentIcon
+              aria-hidden
+              className="size-4 shrink-0 text-muted-foreground"
+            />
+          ) : (
+            <FolderIcon
+              aria-hidden
+              className="size-4 shrink-0 text-muted-foreground"
+            />
+          )}
           <span dir="ltr" className="truncate whitespace-pre">
             {item.name}
           </span>

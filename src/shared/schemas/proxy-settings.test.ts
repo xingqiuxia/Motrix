@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_PROXY_SETTINGS, proxySettingsSchema } from './proxy-settings'
+import {
+  DEFAULT_PROXY_SETTINGS,
+  proxySettingsInputSchema,
+  proxySettingsSchema,
+} from './proxy-settings'
 
 describe('proxySettingsSchema', () => {
   it('parses an empty object to defaults', () => {
@@ -15,6 +19,7 @@ describe('proxySettingsSchema', () => {
       download: false,
       updateApp: false,
       updateTrackers: false,
+      plugins: false,
     })
   })
 
@@ -71,6 +76,21 @@ describe('proxySettingsSchema', () => {
     expect(parsed.bypass).toEqual([])
   })
 
+  it('preserves an explicitly disabled plugin scope during migration', () => {
+    expect(
+      proxySettingsSchema.parse({ scopes: { download: true, plugins: false } })
+        .scopes.plugins
+    ).toBe(false)
+  })
+
+  it('does not inherit other proxy scopes', () => {
+    expect(
+      proxySettingsSchema.parse({
+        scopes: { updateApp: true, updateTrackers: true },
+      }).scopes.plugins
+    ).toBe(false)
+  })
+
   it('parses partial scopes', () => {
     const r = proxySettingsSchema.parse({
       scopes: { download: true },
@@ -79,6 +99,23 @@ describe('proxySettingsSchema', () => {
       download: true,
       updateApp: false,
       updateTrackers: false,
+      plugins: true,
     })
   })
+})
+
+it('allows HTTP password-only login but requires a SOCKS5 username', () => {
+  const settings = proxySettingsSchema.parse({
+    enabled: true,
+    host: 'proxy.example',
+    user: '',
+    password: 'fixture',
+  })
+  expect(proxySettingsInputSchema.safeParse(settings).success).toBe(true)
+  const socks = proxySettingsInputSchema.safeParse({
+    ...settings,
+    protocol: 'socks5',
+  })
+  expect(socks.success).toBe(false)
+  expect(socks.error?.issues[0].path).toEqual(['user'])
 })

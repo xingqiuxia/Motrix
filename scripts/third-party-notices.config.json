@@ -12,17 +12,30 @@
     "ISC",
     "MIT",
     "MIT AND ISC",
+    "(MIT OR CC0-1.0)",
     "MPL-2.0",
     "NOASSERTION",
     "OFL-1.1",
-    "Python-2.0"
+    "Python-2.0",
+    "PSF-2.0",
+    "MIT AND ISC AND BSD-3-Clause"
   ],
   "reviewedRepositoryLicenseFiles": {
+    "THIRD_PARTY_LICENSES/react-compiler-runtime-LICENSE-MIT": "da6d3703ed11cbe42bd212c725957c98da23cbff1998c05fa4b3d976d1a58e93",
     "THIRD_PARTY_LICENSES/MPL-2.0": "5eba353fe5076ac3432177f8ab1cf75e3afcd0584251e37c3bfead5f447d040e",
     "THIRD_PARTY_LICENSES/aria2-COPYING": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
     "THIRD_PARTY_LICENSES/aria2-LICENSE.OpenSSL": "e05998a2537cddad682fb240371fbf859966ff8d9b34e55f2ebe55ecaef4333f"
   },
   "packageOverrides": {
+    "react-compiler-runtime@1.0.0": {
+      "fallbackLicenseFiles": [
+        "THIRD_PARTY_LICENSES/react-compiler-runtime-LICENSE-MIT"
+      ],
+      "attribution": "Copyright (c) Meta Platforms, Inc. and affiliates. The npm archive omits the root LICENSE referenced by its source headers; preserved from https://github.com/facebook/react/blob/5c15c1cd3442f28044217703b5625f98c40042ee/LICENSE at the package gitHead."
+    },
+    "type-fest@4.41.0": {
+      "licenseConcluded": "MIT"
+    },
     "@resvg/resvg-wasm@2.6.2": {
       "fallbackLicenseFiles": ["THIRD_PARTY_LICENSES/MPL-2.0"],
       "attribution": "Copyright (c) 2021-present, yisibl (\u4e00\u4e1d)"
@@ -30,14 +43,6 @@
     "abstract-logging@2.0.1": {
       "fallbackLicenseFiles": ["THIRD_PARTY_LICENSES/rust-common-LICENSE-MIT"],
       "attribution": "James Sumners <james.sumners@gmail.com>"
-    },
-    "cross-fetch-ponyfill@1.0.3": {
-      "fallbackLicenseFiles": ["THIRD_PARTY_LICENSES/rust-common-LICENSE-MIT"],
-      "attribution": "ThaUnknown"
-    },
-    "data-uri-to-buffer@4.0.1": {
-      "fallbackLicenseFiles": ["THIRD_PARTY_LICENSES/rust-common-LICENSE-MIT"],
-      "attribution": "Copyright (c) 2014 Nathan Rajlich <nathan@tootallnate.net>"
     },
     "lazy-val@1.0.5": {
       "fallbackLicenseFiles": ["THIRD_PARTY_LICENSES/rust-common-LICENSE-MIT"],
@@ -47,27 +52,10 @@
       "fallbackLicenseFiles": ["THIRD_PARTY_LICENSES/rust-common-LICENSE-MIT"],
       "attribution": "Copyright (c) 2017 Anton Korzunov"
     },
-    "uint8-util@2.3.2": {
-      "fallbackLicenseFiles": ["THIRD_PARTY_LICENSES/rust-common-LICENSE-MIT"],
-      "attribution": "ThaUnknown"
-    },
-    "victory-vendor@37.3.6": {
-      "packageLicenseFiles": [
-        "lib-vendor/d3-array/LICENSE",
-        "lib-vendor/d3-color/LICENSE",
-        "lib-vendor/d3-ease/LICENSE",
-        "lib-vendor/d3-format/LICENSE",
-        "lib-vendor/d3-interpolate/LICENSE",
-        "lib-vendor/d3-path/LICENSE",
-        "lib-vendor/d3-scale/LICENSE",
-        "lib-vendor/d3-shape/LICENSE",
-        "lib-vendor/d3-time-format/LICENSE",
-        "lib-vendor/d3-time/LICENSE",
-        "lib-vendor/d3-timer/LICENSE",
-        "lib-vendor/d3-voronoi/LICENSE",
-        "lib-vendor/internmap/LICENSE"
-      ],
-      "attribution": "Vendored D3 modules; individual notices are preserved from the package."
+    "@trimjs/web-app@0.7.0": {
+      "licenseConcluded": "MIT",
+      "packageLicenseFiles": ["README.md"],
+      "attribution": "The @trimjs/web-app 0.7.0 package README declares MIT. Its package.json omits the license field and its archive contains no separate LICENSE file."
     }
   },
   "externalComponents": [
@@ -153,6 +141,14 @@
       "paths": ["src/renderer/routes/settings/icons/browser-firefox.png"]
     },
     {
+      "id": "browser-install-apple-safari",
+      "name": "Apple Safari",
+      "scope": "browser extension install cards",
+      "licenseDeclared": "LicenseRef-Apple-Trademark",
+      "noticeMarker": "Apple Safari",
+      "paths": ["src/renderer/routes/settings/icons/browser-safari.webp"]
+    },
+    {
       "id": "browser-install-github",
       "name": "GitHub",
       "scope": "browser extension install cards",
@@ -164,28 +160,54 @@
       ]
     },
     {
-      "id": "iconly-pro-settings-icons",
-      "name": "Iconly Pro settings icons",
-      "scope": "renderer assets",
-      "licenseDeclared": "LicenseRef-UI8-Standard-License",
-      "noticeMarker": "Iconly Pro",
+      "id": "glassmorphism-settings-icons",
+      "name": "Glassmorphism settings icons",
+      "scope": "renderer settings cards",
+      "licenseDeclared": "NOASSERTION",
+      "noticeMarker": "Glassmorphism settings icons",
       "paths": [
-        "src/renderer/routes/settings/icons/icon-about@1x.png",
-        "src/renderer/routes/settings/icons/icon-about@2x.png",
-        "src/renderer/routes/settings/icons/icon-advanced@1x.png",
-        "src/renderer/routes/settings/icons/icon-advanced@2x.png",
-        "src/renderer/routes/settings/icons/icon-appearance@1x.png",
-        "src/renderer/routes/settings/icons/icon-appearance@2x.png",
-        "src/renderer/routes/settings/icons/icon-bittorrent@1x.png",
-        "src/renderer/routes/settings/icons/icon-bittorrent@2x.png",
-        "src/renderer/routes/settings/icons/icon-download@1x.png",
-        "src/renderer/routes/settings/icons/icon-download@2x.png",
-        "src/renderer/routes/settings/icons/icon-general@1x.png",
-        "src/renderer/routes/settings/icons/icon-general@2x.png",
-        "src/renderer/routes/settings/icons/icon-integration@1x.png",
-        "src/renderer/routes/settings/icons/icon-integration@2x.png",
-        "src/renderer/routes/settings/icons/icon-network@1x.png",
-        "src/renderer/routes/settings/icons/icon-network@2x.png"
+        "src/renderer/routes/settings/icons/icon-about@1x.webp",
+        "src/renderer/routes/settings/icons/icon-about@2x.webp",
+        "src/renderer/routes/settings/icons/icon-advanced@1x.webp",
+        "src/renderer/routes/settings/icons/icon-advanced@2x.webp",
+        "src/renderer/routes/settings/icons/icon-appearance@1x.webp",
+        "src/renderer/routes/settings/icons/icon-appearance@2x.webp",
+        "src/renderer/routes/settings/icons/icon-bittorrent@1x.webp",
+        "src/renderer/routes/settings/icons/icon-bittorrent@2x.webp",
+        "src/renderer/routes/settings/icons/icon-download@1x.webp",
+        "src/renderer/routes/settings/icons/icon-download@2x.webp",
+        "src/renderer/routes/settings/icons/icon-general@1x.webp",
+        "src/renderer/routes/settings/icons/icon-general@2x.webp",
+        "src/renderer/routes/settings/icons/icon-integration@1x.webp",
+        "src/renderer/routes/settings/icons/icon-integration@2x.webp",
+        "src/renderer/routes/settings/icons/icon-network@1x.webp",
+        "src/renderer/routes/settings/icons/icon-network@2x.webp"
+      ]
+    },
+    {
+      "id": "glassmorphism-speed-mode-icons",
+      "name": "Glassmorphism speed mode icons",
+      "scope": "renderer dashboard speed mode tile",
+      "licenseDeclared": "NOASSERTION",
+      "noticeMarker": "Glassmorphism speed mode icons",
+      "paths": [
+        "src/renderer/routes/dashboard/icons/speed-standard@1x.webp",
+        "src/renderer/routes/dashboard/icons/speed-standard@2x.webp",
+        "src/renderer/routes/dashboard/icons/speed-limited@1x.webp",
+        "src/renderer/routes/dashboard/icons/speed-limited@2x.webp",
+        "src/renderer/routes/dashboard/icons/speed-auto@1x.webp",
+        "src/renderer/routes/dashboard/icons/speed-auto@2x.webp"
+      ]
+    },
+    {
+      "id": "glassmorphism-migration-import-icon",
+      "name": "Glassmorphism migration import icon",
+      "scope": "renderer migration assistant",
+      "licenseDeclared": "NOASSERTION",
+      "noticeMarker": "Glassmorphism migration import icon",
+      "paths": [
+        "src/renderer/features/legacy-import/icons/icon-import@1x.webp",
+        "src/renderer/features/legacy-import/icons/icon-import@2x.webp"
       ]
     },
     {

@@ -18,7 +18,11 @@ import {
   within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import type { ReactFlowProps } from '@xyflow/react'
+import {
+  EdgeChangeset,
+  NodeChangeset,
+  type ReactFlowProps,
+} from '@xyflow/react'
 import type { ReactNode } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -87,9 +91,11 @@ vi.mock('@xyflow/react', async (importOriginal) => {
               data-position={`${node.position.x},${node.position.y}`}
               aria-pressed={Boolean(node.domAttributes?.['aria-pressed'])}
               onClick={(event) => {
-                props.onNodesChange?.([
-                  { id: node.id, type: 'select', selected: true },
-                ])
+                props.onNodesChange?.(
+                  new NodeChangeset([
+                    { id: node.id, type: 'select', selected: true },
+                  ])
+                )
                 props.onNodeClick?.(event, node)
               }}
             >
@@ -106,9 +112,11 @@ vi.mock('@xyflow/react', async (importOriginal) => {
             type="button"
             data-testid={`flow-edge-${edge.source}-to-${edge.target}`}
             onClick={(event) => {
-              props.onEdgesChange?.([
-                { id: edge.id, type: 'select', selected: true },
-              ])
+              props.onEdgesChange?.(
+                new EdgeChangeset([
+                  { id: edge.id, type: 'select', selected: true },
+                ])
+              )
               props.onEdgeClick?.(event, edge)
             }}
           >
@@ -395,7 +403,7 @@ describe('PluginDiagnosticsPage', () => {
     themeHarness.resolvedTheme = 'dark'
     await renderSuccess()
 
-    expect(flowHarness.props?.colorMode).toBe('dark')
+    expect(flowHarness.props?.forceColorMode).toBe('dark')
   })
 
   it('waits for graph and metadata before building and laying out the graph', async () => {
@@ -565,7 +573,7 @@ describe('PluginDiagnosticsPage', () => {
       })
     ).toBeInTheDocument()
     expect(
-      screen.getByText(/plugin\.removed Not installed/)
+      await screen.findByText(/plugin\.removed Not installed/)
     ).toBeInTheDocument()
   })
 
@@ -730,7 +738,8 @@ describe('PluginDiagnosticsPage', () => {
   it('shows current node and edge selections in the Graph inspector', async () => {
     await renderSuccess()
 
-    fireEvent.click(screen.getByTestId('flow-node-plugin.alpha'))
+    // The canvas mounts before the asynchronous layout supplies its nodes.
+    fireEvent.click(await screen.findByTestId('flow-node-plugin.alpha'))
     const inspector = screen.getByRole('complementary', {
       name: 'Call graph selection details',
     })
@@ -788,12 +797,15 @@ describe('PluginDiagnosticsPage', () => {
       await renderSuccess()
       const english = readMovementConfig()
       expect(Object.keys(english.config)).toHaveLength(11)
-      expect(english.config['node.a11yDescription.keyboardDisabled']).toBe(
-        'Use the arrow keys to move this plugin node.'
+      expect(english.config['node.a11yDescription.default']).toBe(
+        'Choose a plugin node to inspect it. Use the arrow keys to move this plugin node.'
       )
       expect(
         english.config['node.a11yDescription.keyboardDisabled']
       ).not.toMatch(/unavailable/i)
+      expect(english.config['node.a11yDescription.keyboardDisabled']).toBe(
+        'Choose a plugin node to inspect it.'
+      )
       for (const direction of ['left', 'right', 'up', 'down'] as const) {
         expect(english.liveMessage({ direction, x: 1, y: 2 })).toBe(
           `Plugin node moved ${direction} to 1, 2.`
@@ -816,12 +828,15 @@ describe('PluginDiagnosticsPage', () => {
       await screen.findByRole('application', { name: '插件命令调用关系' })
 
       const chinese = readMovementConfig()
-      expect(chinese.config['node.a11yDescription.keyboardDisabled']).toBe(
-        '使用方向键移动此插件节点。'
+      expect(chinese.config['node.a11yDescription.default']).toBe(
+        '选择插件节点以查看详情。 使用方向键移动此插件节点。'
       )
       expect(
         chinese.config['node.a11yDescription.keyboardDisabled']
       ).not.toMatch(/无法/)
+      expect(chinese.config['node.a11yDescription.keyboardDisabled']).toBe(
+        '选择插件节点以查看详情。'
+      )
       const directions = {
         left: '左',
         right: '右',

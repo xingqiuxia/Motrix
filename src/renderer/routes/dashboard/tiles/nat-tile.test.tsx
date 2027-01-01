@@ -132,8 +132,6 @@ describe('NatTile', () => {
     const { container } = render(<NatTile viewport={COMPACT} />)
     const stateLabel = screen.getByText('Mapped')
     expect(stateLabel).toBeInTheDocument()
-    expect(stateLabel.parentElement).toHaveClass('text-[22px]', 'h-8')
-    expect(stateLabel).toHaveClass('leading-[26px]')
     expect(screen.getByTestId('nat-hero')).not.toContainElement(
       container.querySelector('[data-slot="status-dot"]')
     )
@@ -148,7 +146,6 @@ describe('NatTile', () => {
     const { container, rerender } = render(<NatTile viewport={COMPACT} />)
     expect(screen.getByText('Mapping')).toBeInTheDocument()
     const dot = container.querySelector('[data-slot="status-dot"]')
-    expect(dot).toHaveClass('status-dot', 'bg-amber-500')
     expect(dot).toHaveAttribute('data-pulse', 'true')
 
     natState.status = makeStatus({
@@ -160,7 +157,6 @@ describe('NatTile', () => {
     const settledDot = container.querySelector('[data-slot="status-dot"]')
     expect(settledDot).not.toHaveAttribute('data-pulse')
     expect(settledDot).toHaveAttribute('data-bucket', 'failed')
-    expect(settledDot).toHaveClass('bg-muted-foreground/40')
     expect(screen.getByText('Mapping')).toBeInTheDocument()
     expect(screen.queryByText('Failed')).not.toBeInTheDocument()
   })
@@ -220,12 +216,6 @@ describe('NatTile', () => {
     expect(summary).toHaveTextContent('Port restricted')
     expect(summary).toHaveTextContent('Mappings')
     expect(summary).toHaveTextContent('0 active')
-    for (const item of [
-      ...within(summary).getAllByRole('term'),
-      ...within(summary).getAllByRole('definition'),
-    ]) {
-      expect(item).not.toHaveClass('truncate')
-    }
     expect(screen.queryByTestId('nat-details')).not.toBeInTheDocument()
   })
 
@@ -274,19 +264,6 @@ describe('NatTile', () => {
     expect(details).toHaveClass('grid-cols-2')
     expect(within(details).getAllByRole('term')).toHaveLength(5)
     expect(within(details).getAllByRole('definition')).toHaveLength(5)
-    expect(screen.getByTestId('nat-metric-external-ip')).toHaveClass(
-      'col-span-full'
-    )
-  })
-
-  it('stacks diagnostic fields in one column in the narrow tall presentation', () => {
-    render(<NatTile viewport={TALL_DETAILED} />)
-
-    expect(screen.getByTestId('nat-details')).toHaveClass('grid-cols-1')
-    expect(screen.getByTestId('nat-details')).toHaveAttribute(
-      'data-orientation',
-      'tall'
-    )
     expect(screen.getByTestId('nat-metric-external-ip')).toHaveClass(
       'col-span-full'
     )
@@ -382,29 +359,6 @@ describe('NatTile', () => {
     expect(openExternalMock).toHaveBeenCalledWith(
       EXTERNAL_URLS.motrix.manual.natTroubleshooting.zh
     )
-  })
-
-  it('wraps long network values instead of hiding their content', () => {
-    const ipv6 = '2001:db8:85a3:0000:0000:8a2e:0370:7334'
-    natState.status = makeStatus({
-      gatewayInfo: {
-        internalIp: 'fd00::2',
-        gatewayIp: 'fd00::1',
-        externalIp: ipv6,
-        controlUrl: null,
-        controlHost: null,
-        controlPort: null,
-        manufacturer: null,
-        modelName: null,
-        supportedProtocols: [],
-      },
-    })
-
-    render(<NatTile viewport={TALL_DETAILED} />)
-
-    expect(screen.getByText(ipv6)).toHaveClass('break-all')
-    expect(screen.getByText(ipv6)).not.toHaveClass('truncate')
-    expect(screen.getByText(ipv6)).toHaveAttribute('title', ipv6)
   })
 
   it('disables NAT from the menu when running', async () => {

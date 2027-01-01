@@ -1,5 +1,7 @@
 import '@testing-library/jest-dom/vitest'
 import '@renderer/lib/i18n'
+import { resetTaskOutputMissingState } from '@renderer/lib/task-output-missing'
+import { transport } from '@renderer/lib/transport'
 import {
   type PlatformServices,
   PlatformServicesProvider,
@@ -19,12 +21,14 @@ import {
 import userEvent from '@testing-library/user-event'
 import {
   MemoryRouter,
+  Outlet,
   Route,
   Routes,
   useLocation,
   useNavigate,
 } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { DownloadsEntry } from './downloads-entry'
 import { DownloadsPage } from './downloads-page'
 import { useDownloadsSelection } from './store'
 import { useDownloadsView } from './view-preferences'
@@ -150,7 +154,9 @@ function TestRouter({ initialPath }: { initialPath: string }) {
       <LocationHarness />
       <Routes>
         <Route path="/downloads/:filter" element={<DownloadsPage />} />
-        <Route path="/downloads" element={<DownloadsPage />} />
+        <Route element={<Outlet context="remember" />}>
+          <Route path="/downloads" element={<DownloadsEntry />} />
+        </Route>
       </Routes>
     </MemoryRouter>
   )
@@ -191,9 +197,181 @@ beforeEach(() => {
   setTaskList({})
   useDownloadsSelection.getState().setItems([])
   useDownloadsSelection.getState().clearSelection()
+  resetTaskOutputMissingState()
 })
 
 describe('DownloadsPage', () => {
+  it('checks completed task files only on demand and keeps missing state in session memory', async () => {
+    const height = vi
+      .spyOn(Element.prototype, 'clientHeight', 'get')
+      .mockReturnValue(400)
+    let fileExists = false
+    const check = vi.fn(() => ({ exists: fileExists }))
+    const invoke = vi.mocked(transport.invoke)
+    const original = invoke.getMockImplementation()
+    invoke.mockImplementation(async (channel, ...args) => {
+      if (channel === Queries.CheckTaskFileExists) return check()
+      return original?.(channel, ...args)
+    })
+    try {
+      setTaskList({
+        tasks: [
+          task('file', TaskStatus.Completed),
+          task('active', TaskStatus.Downloading),
+        ],
+      })
+      const user = userEvent.setup()
+      const first = renderAt('/downloads/all')
+      await act(async () => {})
+      // Entry and focus do not trigger automatic filesystem scans.
+      expect(check).not.toHaveBeenCalled()
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'))
+      })
+      expect(check).not.toHaveBeenCalled()
+      expect(
+        screen.queryByRole('button', { name: 'Refresh file status' })
+      ).not.toBeInTheDocument()
+
+      await user.click(screen.getByRole('button', { name: 'More' }))
+      await user.click(
+        await screen.findByRole('menuitem', {
+          name: 'Check all completed files',
+        })
+      )
+      await waitFor(() => expect(check).toHaveBeenCalledTimes(1))
+      await waitFor(() =>
+        expect(
+          screen.getByRole('row', { name: 'task file' })
+        ).toHaveAccessibleDescription('File missing')
+      )
+
+      // Session memory persists across navigation without triggering a rescan.
+      first.unmount()
+      fileExists = true
+      renderAt('/downloads/all')
+      await act(async () => {})
+      expect(check).toHaveBeenCalledTimes(1)
+      expect(
+        screen.getByRole('row', { name: 'task file' })
+      ).toHaveAccessibleDescription('File missing')
+
+      await user.click(screen.getByRole('button', { name: 'More' }))
+      await user.click(
+        await screen.findByRole('menuitem', {
+          name: 'Check all completed files',
+        })
+      )
+      await waitFor(() => expect(check).toHaveBeenCalledTimes(2))
+      await waitFor(() =>
+        expect(
+          screen.getByRole('row', { name: 'task file' })
+        ).not.toHaveAccessibleDescription('File missing')
+      )
+    } finally {
+      height.mockRestore()
+      if (original) invoke.mockImplementation(original)
+    }
+  })
+
+  it('updates inspector scroll space when the grid or footer resizes independently', () => {
+    const observers = new Set<{
+      targets: Set<Element>
+      callback: ResizeObserverCallback
+    }>()
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        targets = new Set<Element>()
+        constructor(readonly callback: ResizeObserverCallback) {
+          observers.add(this)
+        }
+        observe(target: Element) {
+          this.targets.add(target)
+        }
+        unobserve(target: Element) {
+          this.targets.delete(target)
+        }
+        disconnect() {
+          observers.delete(this)
+        }
+      }
+    )
+    let gridHeight = 382
+    let footerHeight = 44
+    const rect = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        const height = this.hasAttribute('data-downloads-grid')
+          ? gridHeight
+          : this.dataset.slot === 'panel-shell-footer'
+            ? footerHeight
+            : 500
+        return new DOMRect(0, 0, 700, height)
+      })
+    const notifyResize = (target: Element) => {
+      act(() => {
+        for (const observer of observers) {
+          if (observer.targets.has(target)) {
+            observer.callback(
+              [
+                { target, contentRect: target.getBoundingClientRect() },
+              ] as ResizeObserverEntry[],
+              observer as unknown as ResizeObserver
+            )
+          }
+        }
+      })
+    }
+    let view: ReturnType<typeof renderAt> | undefined
+    try {
+      setTaskList({ tasks: [task('a', TaskStatus.Paused)] })
+      useDownloadsView.setState({ inspectorSnap: 'expanded' })
+      view = renderAt('/downloads/all')
+      act(() => {
+        useDownloadsSelection.getState().select('a')
+        useDownloadsView.getState().setInspectorVisible(true)
+      })
+      const inset = () => {
+        const content = screen
+          .getByTestId('virtual-list-container')
+          .querySelector('[data-slot="scroll-area-content"]')
+        return (content?.lastElementChild as HTMLElement | undefined)?.style
+          .height
+      }
+      expect(inset()).toBe('310px')
+
+      // The compact header finishes animating after the page root stops resizing.
+      gridHeight = 418
+      const grid = screen.getByRole('grid', { name: 'Downloads' })
+      notifyResize(grid)
+      expect(inset()).toBe('331px')
+
+      footerHeight = 56
+      notifyResize(screen.getByRole('contentinfo'))
+      expect(inset()).toBe('319px')
+
+      // Type filters remount the keyed task panel even when its row count is unchanged.
+      fireEvent.click(screen.getByTestId('navigate-type'))
+      const replacementGrid = screen.getByRole('grid', { name: 'Downloads' })
+      expect(replacementGrid).not.toBe(grid)
+      gridHeight = 382
+      notifyResize(replacementGrid)
+      expect(inset()).toBe('310px')
+
+      view.unmount()
+      expect(
+        [...observers].some(
+          (observer) =>
+            observer.targets.has(grid) || observer.targets.has(replacementGrid)
+        )
+      ).toBe(false)
+    } finally {
+      view?.unmount()
+      rect.mockRestore()
+    }
+  })
+
   it('keeps the toolbar in sync with empty selection and requires an explicit reopen', async () => {
     setTaskList({
       tasks: [task('a', TaskStatus.Paused), task('b', TaskStatus.Paused)],
@@ -238,6 +416,36 @@ describe('DownloadsPage', () => {
     expect(screen.getByRole('button', { name: 'Show Inspector' })).toBeEnabled()
   })
 
+  it('remembers a manual tab through a task link that opens a different view', async () => {
+    localStorage.clear()
+    setTaskList({ tasks: [task('target', TaskStatus.Error)] })
+    const user = userEvent.setup()
+    const first = renderAt('/downloads')
+    await user.click(
+      await screen.findByRole('button', { name: 'All Downloads' })
+    )
+    await user.click(await screen.findByRole('menuitem', { name: /Active/ }))
+    expect(screen.getByTestId('location')).toHaveTextContent(
+      '/downloads/active'
+    )
+    first.unmount()
+
+    const linked = renderAt('/downloads?task=target')
+    await waitFor(() => expect(selectedIds()).toEqual(['target']))
+    expect(screen.getByTestId('location')).toHaveTextContent(
+      '/downloads/all?task=target'
+    )
+    linked.unmount()
+
+    renderAt('/downloads?type=http')
+    await waitFor(() =>
+      expect(screen.getByTestId('location')).toHaveTextContent(
+        '/downloads/active?type=http'
+      )
+    )
+    localStorage.clear()
+  })
+
   it('renders the status title heading and search trigger', () => {
     renderAt('/downloads/all')
     expect(
@@ -248,7 +456,7 @@ describe('DownloadsPage', () => {
     ).toBeInTheDocument()
   })
 
-  it('shows the Glass Motion empty state when only removed tasks remain', () => {
+  it('shows the Glass Motion empty state when only removed tasks remain', async () => {
     setTaskList({ tasks: [task('removed', TaskStatus.Removed)] })
     const { container } = renderAt('/downloads/all')
 
@@ -257,7 +465,7 @@ describe('DownloadsPage', () => {
       container.querySelector('[data-slot="cubic-glass-gradient"]')
     ).toBeInTheDocument()
     expect(
-      screen.getByRole('button', { name: /tune glass motion/i })
+      await screen.findByRole('button', { name: /tune glass motion/i })
     ).toBeInTheDocument()
     expect(
       screen.queryByText(/no tasks match this filter/i)

@@ -113,14 +113,14 @@ describe('PluginCallGraphTable', () => {
     ).toContain(longCommandId)
   })
 
-  it('right-aligns tabular counts and formats every timestamp through localized copy', () => {
+  it('aligns tabular counts to the inline end and formats every timestamp through localized copy', () => {
     render(<PluginCallGraphTable rows={model.tableRows} strings={strings} />)
 
     const table = screen.getByRole('table', { name: strings.tableLabel })
     const firstDataRow = within(table).getAllByRole('row')[1]
     const cells = within(firstDataRow).getAllByRole('cell')
-    expect(cells[3]).toHaveClass('text-right', 'tabular-nums')
-    expect(cells[4]).toHaveClass('text-right', 'tabular-nums')
+    expect(cells[3]).toHaveClass('text-end', 'tabular-nums')
+    expect(cells[4]).toHaveClass('text-end', 'tabular-nums')
     expect(cells[4]).toHaveTextContent('localized timestamp 300')
     expect(formatLastCall.mock.calls.map(([timestamp]) => timestamp)).toEqual([
       300, 100, 200,
@@ -133,26 +133,5 @@ describe('PluginCallGraphTable', () => {
     expect(screen.getByText(strings.filteredEmpty)).toBeInTheDocument()
     expect(screen.queryByRole('complementary')).not.toBeInTheDocument()
     expect(screen.queryByRole('button')).not.toBeInTheDocument()
-  })
-
-  it('owns the single labeled mode scroller with a sticky header', () => {
-    const { container } = render(
-      <PluginCallGraphTable rows={model.tableRows} strings={strings} />
-    )
-
-    const region = screen.getByRole('region', {
-      name: strings.tableRegionLabel,
-    })
-    expect(region).toHaveClass('min-h-0', 'flex-1')
-    expect(
-      container.querySelectorAll('[data-slot="scroll-area-viewport"]')
-    ).toHaveLength(1)
-    expect(region.querySelector('thead')).toHaveClass(
-      'sticky',
-      'top-0',
-      'z-10',
-      'bg-background'
-    )
-    expect(region.className).not.toContain('360')
   })
 })

@@ -140,7 +140,13 @@ async function rpc(kind, channel, args, { operator } = {}) {
 
 // ── CLI process helpers ────────────────────────────────────────────────
 function cliEnv(home) {
-  return home ? { HOME: home, XDG_CONFIG_HOME: path.join(home, '.config') } : {}
+  return home
+    ? {
+        HOME: home,
+        XDG_CONFIG_HOME: path.join(home, '.config'),
+        MOTRIX_BRIDGE_TOKEN: undefined,
+      }
+    : {}
 }
 function runCli(args, { home } = {}) {
   return new Promise((resolve) => {
@@ -223,7 +229,12 @@ async function main() {
       PORT: String(WEB),
       MOTRIX_MDXP_HOST: '127.0.0.1',
       MOTRIX_MDXP_PORT: String(MDXP),
+      // This leg exercises CLI pairing. The separate remote-Extension suite
+      // owns MBP1 routes; inherited host settings must not open them here.
+      MOTRIX_REMOTE_EXTENSION_ENABLED: 'false',
       MOTRIX_DATA_DIR: DATA,
+      MOTRIX_DEFAULT_SAVE_DIR: SAVE,
+      MOTRIX_ALLOWED_SAVE_DIRS: SAVE,
       MOTRIX_OPERATOR_TOKEN: OPTOK,
       MOTRIX_ARIA2_BIN: ARIA2,
       MOTRIX_PUBLIC_URL: WEB_BASE,
@@ -274,7 +285,16 @@ async function main() {
       ep.port === MDXP && typeof ep.localToken === 'string'
     )
     const nonce = await fetch(`${MDXP_BASE}/nonce`).then((r) => r.status)
-    check('MDXP bridge answers GET /nonce', nonce === 200, `status=${nonce}`)
+    check('legacy GET /nonce stays closed', nonce === 404, `status=${nonce}`)
+    const extensionNonce = await fetch(`${MDXP_BASE}/nonce`, {
+      method: 'POST',
+      headers: { 'X-Motrix-Bridge': '1' },
+    }).then((r) => r.status)
+    check(
+      'CLI-only bridge keeps Extension nonce issuance closed',
+      extensionNonce === 404,
+      `status=${extensionNonce}`
+    )
     const auth = ['--endpoint', MDXP_BASE, '--token', ep.localToken]
 
     // ── 2. Spec 9 deny-by-default ──────────────────────────────────────
@@ -488,6 +508,47 @@ async function main() {
       Array.isArray(paired.body) &&
         paired.body.some((p) => p.kind === 'cli' && p.name === 'srv-cli')
     )
+
+    const pairedDownload = (directory) =>
+      runCli(
+        [
+          '--endpoint',
+          MDXP_BASE,
+          'add',
+          fx.url,
+          '--save-dir',
+          directory,
+          '--filename',
+          'paired.bin',
+        ],
+        { home: credHome }
+      )
+    const outside = path.join(DATA, 'not-granted')
+    const denied = await pairedDownload(outside)
+    check(
+      'paired CLI cannot create a directory outside the configured roots',
+      denied.code === 4 && !existsSync(outside),
+      `code=${denied.code}`
+    )
+    const child = path.join(SAVE, 'paired')
+    const accepted = await pairedDownload(child)
+    check(
+      'paired CLI can use a subdirectory of an authorized root',
+      accepted.code === 0,
+      `code=${accepted.code}`
+    )
+    if (accepted.code === 0) {
+      const file = path.join(child, 'paired.bin')
+      await waitFor(
+        'paired download completion',
+        async () => existsSync(file),
+        { timeoutMs: 30_000 }
+      )
+      check(
+        'paired download completed inside the root',
+        (await stat(file)).size === fx.size
+      )
+    }
 
     // ── 7. adversarial: wrong bridge token → exit 4 ─────────────────────
     console.log('\n[7] Adversarial')

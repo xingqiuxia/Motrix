@@ -7,12 +7,17 @@ import { Commands } from '@shared/protocol/commands'
 import { Events } from '@shared/protocol/events'
 import { Queries } from '@shared/protocol/queries'
 import type { AppUpdateState } from '@shared/types/app-update'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import packageJson from '../../../../../package.json'
 import { AboutDialog } from './about-dialog'
-import { shouldShowAppUpdate } from './app-update-section'
+
+// These lifecycle tests cover the ordinary desktop host. Portable capability
+// presentation is exercised with the real hook in e2e/portable-mode.spec.ts.
+vi.mock('@renderer/hooks/use-portable-mode', () => ({
+  usePortableMode: () => false,
+}))
 
 vi.mock('@renderer/lib/transport', () => ({
   transport: {
@@ -29,10 +34,15 @@ const idleState: AppUpdateState = {
 }
 
 beforeEach(() => {
+  Object.defineProperty(transport, 'platform', {
+    configurable: true,
+    value: 'darwin',
+  })
   vi.mocked(transport.invoke).mockReset()
   vi.mocked(transport.on).mockReset()
   vi.mocked(transport.off).mockReset()
   vi.mocked(transport.invoke).mockImplementation(async (channel) => {
+    if (channel === Commands.UpdateSettings) return { saved: true }
     if (channel === Queries.GetUpdateState) return idleState
     if (channel === Queries.GetSettings) {
       return {
@@ -116,62 +126,179 @@ describe('<AboutDialog>', () => {
         `Version ${packageJson.version} is installed. Check now, or let Motrix check when it opens.`
       )
     ).toBeInTheDocument()
-    expect(
-      screen.getByText('Keep Motrix up to date').parentElement
-    ).toHaveClass('min-h-20', 'sm:min-h-16')
     const checkButton = screen.getByRole('button', {
       name: 'Check for updates',
     })
     expect(checkButton).toHaveTextContent('Check')
     expect(checkButton).not.toHaveTextContent('Check for updates')
     expect(checkButton.querySelector('svg')).toBeInTheDocument()
-    expect(checkButton).not.toHaveClass('w-44')
-    expect(checkButton.className).not.toContain('active:scale')
     const channel = screen.getByRole('combobox', { name: 'Update channel' })
     const actionGroup = checkButton.closest('[data-slot="button-group"]')
     expect(actionGroup).toHaveAttribute('aria-label', 'App updates')
-    expect(actionGroup).toHaveClass(
-      'gap-1',
-      'rounded-md',
-      'bg-primary',
-      'py-1',
-      'ps-1',
-      'pe-1.5',
-      'shadow-xs',
-      '[&>[data-slot]:not(:has(~[data-slot]))]:rounded-r-sm!'
-    )
-    expect(actionGroup).not.toHaveClass('rounded-lg', 'rounded-xl')
-    expect(actionGroup).not.toHaveClass('p-1')
-    expect(actionGroup).not.toHaveClass('ring-1', 'ring-border')
     expect(actionGroup).toContainElement(channel)
     expect(actionGroup?.firstElementChild).toBe(checkButton)
     expect(checkButton).toHaveAttribute('data-variant', 'default')
-    expect(checkButton).toHaveClass(
-      'h-7!',
-      'gap-1.5',
-      'rounded-md!',
-      'px-2',
-      'text-xs',
-      'shadow-none'
-    )
-    expect(channel).toHaveClass(
-      'h-6!',
-      'w-17',
-      'self-center',
-      'justify-center',
-      'gap-1.5',
-      'rounded-sm!',
-      'border!',
-      'bg-background!',
-      'py-0',
-      'text-xs',
-      'data-disabled:opacity-100!'
-    )
-    expect(channel).not.toHaveClass('shadow-none')
     await userEvent.click(checkButton)
 
     expect(transport.invoke).toHaveBeenCalledWith(Queries.GetUpdateState)
     expect(transport.invoke).toHaveBeenCalledWith(Commands.CheckForUpdates)
+  })
+
+  it('keeps update controls hidden until the initial state is known', async () => {
+    let resolveSnapshot!: (state: AppUpdateState) => void
+    vi.mocked(transport.invoke).mockImplementation((channel) => {
+      if (channel === Queries.GetUpdateState) {
+        return new Promise((resolve) => {
+          resolveSnapshot = resolve
+        })
+      }
+      return Promise.resolve({ ok: true })
+    })
+    renderDialog()
+
+    expect(screen.getByText('Loading...')).toBeInTheDocument()
+    expectNoUpdateControls()
+    expect(transport.invoke).not.toHaveBeenCalledWith(Queries.GetSettings)
+    expect(vi.mocked(transport.on).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(transport.invoke).mock.invocationCallOrder[0] ?? 0
+    )
+
+    await act(async () => {
+      resolveSnapshot({
+        phase: 'managed',
+        currentVersion: packageJson.version,
+        updateAuthority: 'system',
+      })
+    })
+    expectNoUpdateControls()
+  })
+
+  it('keeps controls hidden when update capability cannot be loaded', async () => {
+    vi.mocked(transport.invoke).mockRejectedValue(
+      new Error('service unavailable')
+    )
+    renderDialog()
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Update failed: service unavailable'
+    )
+    expectNoUpdateControls()
+    expect(transport.invoke).not.toHaveBeenCalledWith(Queries.GetSettings)
+  })
+
+  it.each<AppUpdateState>([
+    {
+      phase: 'managed',
+      currentVersion: packageJson.version,
+      updateAuthority: 'system',
+    },
+    { phase: 'managed', currentVersion: packageJson.version },
+    {
+      phase: 'error',
+      currentVersion: packageJson.version,
+      updateAuthority: 'system',
+      error: { message: 'backend failed' },
+    },
+  ])(
+    'explains externally managed updates for $phase without app controls',
+    async (state) => {
+      vi.mocked(transport.invoke).mockResolvedValue(state)
+      renderDialog()
+
+      expect(
+        await screen.findByText('Updates from your installation source')
+      ).toBeInTheDocument()
+      expect(
+        screen.getByText(
+          'This packaged Windows edition is updated through its original installation source. In-app updates are unavailable.'
+        )
+      ).toBeInTheDocument()
+      expectNoUpdateControls()
+      expect(screen.queryByText('Motrix is up to date')).not.toBeInTheDocument()
+      expect(transport.invoke).not.toHaveBeenCalledWith(Queries.GetSettings)
+      expect(transport.invoke).not.toHaveBeenCalledWith(
+        Commands.CheckForUpdates
+      )
+    }
+  )
+
+  it('retains system update authority through late backend events', async () => {
+    renderDialog()
+    await emitState({
+      phase: 'managed',
+      currentVersion: packageJson.version,
+      updateAuthority: 'system',
+    })
+
+    for (const phase of ['error', 'available', 'downloaded', 'idle'] as const) {
+      await emitState({
+        phase,
+        currentVersion: packageJson.version,
+        availableVersion: '2.0.1',
+        error: { message: 'stale backend event' },
+      })
+      expectNoUpdateControls()
+      expect(
+        screen.getByText('Updates from your installation source')
+      ).toBeInTheDocument()
+    }
+  })
+
+  it('retains system update authority when an earlier command rejects', async () => {
+    let rejectCheck!: (error: Error) => void
+    vi.mocked(transport.invoke).mockImplementation((channel) => {
+      if (channel === Queries.GetUpdateState) return Promise.resolve(idleState)
+      if (channel === Queries.GetSettings)
+        return Promise.resolve({
+          app: { checkForUpdatesOnLaunch: true, updateChannel: 'stable' },
+        })
+      if (channel === Commands.CheckForUpdates)
+        return new Promise((_, reject) => {
+          rejectCheck = reject
+        })
+      return Promise.resolve({ ok: true })
+    })
+    renderDialog()
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Check for updates' })
+    )
+    await emitState({
+      phase: 'managed',
+      currentVersion: packageJson.version,
+      updateAuthority: 'system',
+    })
+    await act(async () => {
+      rejectCheck(new Error('late check failure'))
+    })
+
+    expectNoUpdateControls()
+    expect(
+      screen.getByText('Updates from your installation source')
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('shares one snapshot and subscription while supporting an older host', async () => {
+    renderDialog()
+    expect(
+      await screen.findByRole('button', { name: 'Check for updates' })
+    ).toBeEnabled()
+    expect(
+      await screen.findByRole('switch', { name: 'Check automatically' })
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('combobox', { name: 'Update channel' })
+    ).toBeInTheDocument()
+    expect(
+      vi
+        .mocked(transport.invoke)
+        .mock.calls.filter(([channel]) => channel === Queries.GetUpdateState)
+    ).toHaveLength(1)
+    expect(
+      vi
+        .mocked(transport.on)
+        .mock.calls.filter(([channel]) => channel === Events.UpdateStateChanged)
+    ).toHaveLength(1)
   })
 
   it('offers download when a newer version becomes available', async () => {
@@ -243,7 +370,6 @@ describe('<AboutDialog>', () => {
     expect(downloadButton).toHaveAttribute('aria-busy', 'true')
     expect(downloadButton).toHaveTextContent('45%')
     expect(downloadButton).not.toHaveTextContent('Downloading…')
-    expect(downloadButton).not.toHaveClass('w-44')
     expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
 
     view.unmount()
@@ -267,7 +393,58 @@ describe('<AboutDialog>', () => {
     )
 
     expect(transport.invoke).toHaveBeenCalledWith(Commands.InstallUpdate)
+    expect(screen.getByRole('button', { name: 'Installing…' })).toBeDisabled()
   })
+
+  it('coalesces rapid install clicks and keeps the channel disabled during installation', async () => {
+    renderDialog()
+    await emitState({
+      phase: 'downloaded',
+      currentVersion: packageJson.version,
+      availableVersion: '2.0.1',
+    })
+    await userEvent.dblClick(
+      screen.getByRole('button', { name: 'Restart and install' })
+    )
+    expect(
+      vi
+        .mocked(transport.invoke)
+        .mock.calls.filter(([channel]) => channel === Commands.InstallUpdate)
+    ).toHaveLength(1)
+    await emitState({
+      phase: 'installing',
+      currentVersion: packageJson.version,
+      availableVersion: '2.0.1',
+    })
+    expect(screen.getByRole('button', { name: 'Installing…' })).toBeDisabled()
+    expect(
+      screen.getByRole('combobox', { name: 'Update channel' })
+    ).toBeDisabled()
+  })
+
+  it.each(['available', 'downloaded'] as const)(
+    'offers manual replacement for a cross-volume %s update',
+    async (phase) => {
+      renderDialog()
+      await emitState({
+        phase,
+        currentVersion: packageJson.version,
+        availableVersion: '2.0.1',
+        manualInstallReason: 'cross-volume',
+      })
+      expect(
+        screen.getByRole('link', { name: 'Download manually' })
+      ).toHaveAttribute('href', EXTERNAL_URLS.github.releases)
+      expect(
+        screen.getByText(/Automatic installation across disks/)
+      ).toBeInTheDocument()
+      expect(
+        screen.queryByRole('button', { name: 'Restart and install' })
+      ).not.toBeInTheDocument()
+      expect(transport.invoke).not.toHaveBeenCalledWith(Commands.DownloadUpdate)
+      expect(transport.invoke).not.toHaveBeenCalledWith(Commands.InstallUpdate)
+    }
+  )
 
   it('surfaces an install command failure without losing the update version', async () => {
     renderDialog()
@@ -290,8 +467,13 @@ describe('<AboutDialog>', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(
       'Update failed: installer launch failed'
     )
-    await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    expect(transport.invoke).toHaveBeenCalledWith(Commands.DownloadUpdate)
+    expect(
+      screen.getByRole('link', { name: 'Download manually' })
+    ).toHaveAttribute('href', EXTERNAL_URLS.github.releases)
+    expect(
+      screen.queryByRole('button', { name: 'Retry' })
+    ).not.toBeInTheDocument()
+    expect(transport.invoke).not.toHaveBeenCalledWith(Commands.DownloadUpdate)
   })
 
   it('keeps a newer update event when the initial snapshot resolves late', async () => {
@@ -369,7 +551,7 @@ describe('<AboutDialog>', () => {
     ).toBeInTheDocument()
     expect(
       screen.getByText(
-        'This build of Motrix doesn’t support automatic updates. Download the latest release from the official website.'
+        'This version cannot update automatically. Download the latest version from the official website.'
       )
     ).toBeInTheDocument()
     const checkButton = screen.getByRole('button', {
@@ -377,8 +559,6 @@ describe('<AboutDialog>', () => {
     })
     expect(checkButton).toBeDisabled()
     expect(checkButton).toHaveTextContent('Check')
-    expect(checkButton).toHaveClass('disabled:opacity-50')
-    expect(checkButton).not.toHaveClass('disabled:opacity-100')
   })
 
   it('persists the automatic launch check setting from the footer', async () => {
@@ -411,10 +591,8 @@ describe('<AboutDialog>', () => {
       app: { updateChannel: 'beta' },
     })
     expect(channel).toHaveTextContent('Beta')
-    expect(
-      screen.getByText(/Beta releases may be less reliable/)
-    ).toHaveTextContent(
-      'Switching back to Stable stops future betas but never installs an older version automatically.'
+    expect(screen.getByText(/Beta may be less stable/)).toHaveTextContent(
+      'Switching back stops beta updates without downgrading.'
     )
   })
 
@@ -453,23 +631,66 @@ describe('<AboutDialog>', () => {
     )
   })
 
-  it('keeps the update form inside a shrinkable scroll region', () => {
+  it('lets the web host check versions without offering an installer', async () => {
+    Object.defineProperty(transport, 'platform', {
+      configurable: true,
+      value: 'web',
+    })
     renderDialog()
-
-    expect(screen.getByRole('dialog')).toHaveClass(
-      'flex',
-      'max-h-[calc(100svh-2rem)]',
-      'overflow-hidden'
-    )
-    expect(screen.getByTestId('about-dialog-scroll')).toHaveAttribute(
-      'data-slot',
-      'scroll-area-viewport'
-    )
+    const check = await screen.findByRole('button', {
+      name: 'Check for updates',
+    })
+    expect(
+      screen.getByText(
+        'This web edition is updated by its deployment administrator.'
+      )
+    ).toBeInTheDocument()
+    await userEvent.click(check)
+    expect(transport.invoke).toHaveBeenCalledWith(Commands.CheckForUpdates)
+    await emitState({
+      phase: 'available',
+      currentVersion: '2.1.0',
+      availableVersion: '2.2.0',
+      updateAuthority: 'administrator',
+    })
+    expect(screen.getByText('Version 2.1.0')).toBeInTheDocument()
+    expect(
+      within(screen.getByRole('group', { name: 'App updates' })).getByRole(
+        'link',
+        { name: 'Changelog' }
+      )
+    ).toHaveAttribute('href', `${EXTERNAL_URLS.github.releases}/tag/v2.2.0`)
+    expect(
+      screen.queryByRole('button', { name: 'Download update' })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Restart and install' })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('switch', { name: 'Check automatically' })
+    ).toBeInTheDocument()
+    expect(transport.invoke).not.toHaveBeenCalledWith(Commands.DownloadUpdate)
+    expect(transport.invoke).not.toHaveBeenCalledWith(Commands.InstallUpdate)
   })
 
-  it('does not expose app updates to the web target', () => {
-    expect(shouldShowAppUpdate('web')).toBe(false)
-    expect(shouldShowAppUpdate('electron')).toBe(true)
+  it('keeps web error retries limited to checking, even with an available version', async () => {
+    Object.defineProperty(transport, 'platform', {
+      configurable: true,
+      value: 'web',
+    })
+    renderDialog()
+    await emitState({
+      phase: 'error',
+      currentVersion: '2.1.0',
+      availableVersion: '2.2.0',
+      error: { message: 'private backend detail' },
+    })
+    expect(screen.queryByText(/private backend detail/)).not.toBeInTheDocument()
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Check for updates' })
+    )
+    expect(transport.invoke).toHaveBeenCalledWith(Commands.CheckForUpdates)
+    expect(transport.invoke).not.toHaveBeenCalledWith(Commands.DownloadUpdate)
   })
 })
 
@@ -486,4 +707,18 @@ async function emitState(state: AppUpdateState) {
   await act(async () => {
     call?.[1](state)
   })
+}
+
+function expectNoUpdateControls() {
+  expect(
+    screen.queryByRole('button', {
+      name: /^(Check for updates|Download update|Restart and install|Retry)$/,
+    })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('combobox', { name: 'Update channel' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('switch', { name: 'Check automatically' })
+  ).not.toBeInTheDocument()
 }

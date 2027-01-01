@@ -1,7 +1,21 @@
 export const Queries = {
+  GetNasSettings: 'query:getNasSettings',
+  GetPortableMode: 'query:getPortableMode',
+  GetGraphicsRecoveryNotice: 'query:getGraphicsRecoveryNotice',
+  GetRendererSession: 'query:getRendererSession',
+  GetLegacyImportNavigation: 'query:getLegacyImportNavigation',
+  GetLegacyBtActivationAvailability: 'query:getLegacyBtActivationAvailability',
+  GetLegacyHttpActivationAvailability:
+    'query:getLegacyHttpActivationAvailability',
+  DiscoverLegacyImport: 'query:discoverLegacyImport',
+  ScanLegacyImport: 'query:scanLegacyImport',
+  GetLegacyImportRun: 'query:getLegacyImportRun',
+  GetCompletionShutdown: 'query:getCompletionShutdown',
+  GetDownloadsSettingsDraft: 'query:getDownloadsSettingsDraft',
   GetDisclaimerState: 'query:getDisclaimerState',
   ListTasks: 'query:listTasks',
   GetTaskDetail: 'query:getTaskDetail',
+  GetTaskHttpRetryAvailability: 'query:getTaskHttpRetryAvailability',
   GetStats: 'query:getStats',
   GetTaskSpeedHistory: 'query:getTaskSpeedHistory',
   GetTaskInspectorActivity: 'query:getTaskInspectorActivity',
@@ -9,6 +23,8 @@ export const Queries = {
   GetDirectoryPreferences: 'query:getDirectoryPreferences',
   ListServerDirectoryLocations: 'query:listServerDirectoryLocations',
   GetSettings: 'query:getSettings',
+  GetSettingsFileLocation: 'query:getSettingsFileLocation',
+  GetSystemAccentColor: 'query:getSystemAccentColor',
   GetUpdateState: 'query:getUpdateState',
   GetSystemProxy: 'query:getSystemProxy',
   ListPlugins: 'query:listPlugins',
@@ -25,10 +41,12 @@ export const Queries = {
   ListPluginGrants: 'query:listPluginGrants',
   GetPluginCommandGraph: 'query:getPluginCommandGraph',
   GetPluginLogs: 'query:getPluginLogs',
+  GetPluginLogState: 'query:getPluginLogState',
   // Remote plugin registry (dl.motrix.app) — read-side directory queries.
   // Entries come back annotated with a `compatible` host-version flag.
   // Contract: .claude/rules/plugin-registry.md.
   ListRegistryPlugins: 'query:listRegistryPlugins',
+  GetRegistryStatus: 'query:getRegistryStatus',
   GetRegistryPlugin: 'query:getRegistryPlugin',
   // Spec §10 L2877 — aggregate snapshot of all enabled plugins'
   // contributions (commands, hooks, configurations). Drives the renderer's
@@ -51,6 +69,7 @@ export const Queries = {
   GetNatDiagnostic: 'query:getNatDiagnostic',
   // Tuning
   GetTuningRecommendation: 'query:getTuningRecommendation',
+  GetTaskTrackerPlan: 'query:getTaskTrackerPlan',
   // Tracker
   GetTrackerList: 'query:getTrackerList',
   GetTrackerSyncStatus: 'query:getTrackerSyncStatus',
@@ -59,6 +78,7 @@ export const Queries = {
   // Save directory allowlist (web degradation, electron returns unrestricted)
   ListAllowedSaveDirs: 'query:listAllowedSaveDirs',
   ListServerDirectories: 'query:listServerDirectories',
+  ValidateServerFile: 'query:validateServerFile',
   ValidateServerDirectory: 'query:validateServerDirectory',
   // GeoIP
   GetGeoIPStatus: 'query:getGeoIPStatus',
@@ -66,6 +86,10 @@ export const Queries = {
   // Media settings: enriched ffmpeg detection (per-candidate state).
   // Consumed by the Media settings card to render the 4-row status table.
   GetFfmpegDetection: 'query:getFfmpegDetection',
+  /** Locate the yt-dlp binary and report the version Settings would use. */
+  GetYtdlpDetection: 'query:getYtdlpDetection',
+  GetYtdlpInstallStatus: 'query:getYtdlpInstallStatus',
+  GetFfmpegInstallStatus: 'query:getFfmpegInstallStatus',
   // Dashboard
   GetSpeedHistory: 'query:getSpeedHistory',
   GetTransferStats: 'query:getTransferStats',
@@ -84,6 +108,7 @@ export const Queries = {
   GetLinuxDefaultAssociations: 'query:getLinuxDefaultAssociations',
   GetWindowsDefaultAssociations: 'query:getWindowsDefaultAssociations',
   GetApplicationMenu: 'query:getApplicationMenu',
+  CheckTaskFileExists: 'query:checkTaskFileExists',
 } as const
 
 export type QueryChannel = (typeof Queries)[keyof typeof Queries]

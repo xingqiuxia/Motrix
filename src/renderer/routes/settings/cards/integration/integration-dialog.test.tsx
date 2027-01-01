@@ -1,18 +1,30 @@
+import { Commands } from '@shared/protocol/commands'
+import { Queries } from '@shared/protocol/queries'
+import { DEFAULT_APP_SETTINGS, DEFAULT_MEDIA_SETTINGS } from '@shared/schemas'
 import '@test-utils/dom-animations'
-import '@renderer/lib/i18n'
+import { i18n } from '@renderer/lib/i18n'
 import '@testing-library/jest-dom/vitest'
 import { toast } from '@renderer/components/ui/toast'
+import { useOperatorSession } from '@renderer/lib/operator-auth'
 import {
   CliInstallCapability,
   CliPackageManager,
   CliToolPhase,
   CliToolReason,
 } from '@shared/types/cli-tool'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('@renderer/components/ui/toast', () => ({ toast: { add: vi.fn() } }))
+vi.mock('@renderer/components/ui/toast', () => ({
+  toast: { add: vi.fn(), close: vi.fn() },
+}))
 
 // Mutable so individual tests can flip the bridge's reported port status
 // (Task 21) without redefining the whole `vi.mock` factory per test.
@@ -39,6 +51,11 @@ vi.mock('@renderer/lib/transport', () => ({
       if (channel === 'bridge:getStatus') {
         return Promise.resolve(bridgeStatus.current)
       }
+      if (channel === 'query:getSettings')
+        return Promise.resolve({
+          app: DEFAULT_APP_SETTINGS,
+          media: DEFAULT_MEDIA_SETTINGS,
+        })
       if (channel === 'query:getFfmpegDetection') {
         return Promise.resolve({ active: null, candidates: [] })
       }
@@ -82,6 +99,8 @@ vi.mock('@renderer/lib/transport', () => ({
           detail: null,
         })
       }
+      if (channel === Commands.UpdateSettings)
+        return Promise.resolve({ saved: true })
       return Promise.resolve({})
     }),
     on: vi.fn(),
@@ -104,6 +123,8 @@ import { IntegrationDialog } from './integration-dialog'
 
 describe('IntegrationDialog scaffold', () => {
   beforeEach(() => {
+    useOperatorSession.setState({ status: null })
+    vi.mocked(transport.invoke).mockClear()
     transport.platform = 'darwin'
     bridgeStatus.current = {
       port: 16802,
@@ -113,6 +134,275 @@ describe('IntegrationDialog scaffold', () => {
       instanceId: 'test-instance',
     }
   })
+
+  it('offers server-side extraction without invoking desktop installer or detection', async () => {
+    transport.platform = 'web'
+    vi.mocked(transport.invoke).mockClear()
+    render(
+      <IntegrationDialog
+        open
+        onClose={() => {}}
+        labelKey="settings.cards.integration.title"
+        descKey="settings.cards.integration.desc"
+      />
+    )
+    await screen.findByRole('heading', { name: /media tools/i })
+    expect(
+      await screen.findByRole('switch', {
+        name: i18n.t('settings.integration.media.ytdlp.title'),
+      })
+    ).toBeInTheDocument()
+    expect(transport.invoke).not.toHaveBeenCalledWith(
+      Queries.GetYtdlpInstallStatus
+    )
+    expect(transport.invoke).not.toHaveBeenCalledWith(Queries.GetYtdlpDetection)
+  })
+
+  it.each(['darwin', 'web'] as const)(
+    'saves the selection preferences from the yt-dlp advanced options on %s',
+    async (platform) => {
+      transport.platform = platform
+      const user = userEvent.setup()
+      render(
+        <IntegrationDialog
+          open
+          onClose={() => {}}
+          labelKey="settings.cards.integration.title"
+          descKey="settings.cards.integration.desc"
+        />
+      )
+      const tool = within(await screen.findByRole('region', { name: 'yt-dlp' }))
+      const ask = { name: i18n.t('mediaPicker.ask') }
+      const timeout = { name: i18n.t('mediaPicker.timeout') }
+      const advanced = tool.getByRole('button', {
+        name: i18n.t('settings.integration.media.advanced'),
+      })
+      await user.click(
+        tool.getByRole('switch', {
+          name: i18n.t('settings.integration.media.ytdlp.title'),
+        })
+      )
+      expect(screen.queryByRole('switch', ask)).toBeNull()
+      await user.click(advanced)
+      expect(tool.queryByRole('switch', timeout)).toBeNull()
+      await user.click(tool.getByRole('switch', ask))
+      await user.click(tool.getByRole('switch', timeout))
+      await user.click(advanced)
+      await user.click(
+        screen.getByRole('button', { name: i18n.t('common.save') })
+      )
+      await waitFor(() =>
+        expect(transport.invoke).toHaveBeenCalledWith(Commands.UpdateSettings, {
+          media: {
+            ytdlpEnabled: true,
+            selectBeforeDownload: true,
+            autoDownloadAfterSelectionTimeout: true,
+          },
+        })
+      )
+    }
+  )
+
+  it('expands the advanced options for each media tool independently', async () => {
+    const user = userEvent.setup()
+    render(
+      <IntegrationDialog
+        open
+        onClose={() => {}}
+        labelKey="settings.cards.integration.title"
+        descKey="settings.cards.integration.desc"
+      />
+    )
+    const ffmpeg = within(await screen.findByRole('region', { name: 'FFmpeg' }))
+    const ytdlp = within(screen.getByRole('region', { name: 'yt-dlp' }))
+    const advanced = { name: i18n.t('settings.integration.media.advanced') }
+    const ffmpegToggle = ffmpeg.getByRole('button', advanced)
+    const ytdlpToggle = ytdlp.getByRole('button', advanced)
+    expect(ffmpegToggle).toHaveAttribute('aria-expanded', 'false')
+    expect(ytdlpToggle).toHaveAttribute('aria-expanded', 'false')
+    expect(ffmpeg.queryByRole('spinbutton')).toBeNull()
+    expect(
+      ffmpeg.queryByRole('button', { name: 'Edit custom FFmpeg path' })
+    ).toBeNull()
+
+    await user.click(ytdlpToggle)
+    expect(ytdlp.getByTestId('ytdlp-binary-path-input')).toBeVisible()
+    expect(ffmpegToggle).toHaveAttribute('aria-expanded', 'false')
+
+    await user.click(ffmpegToggle)
+    expect(ffmpeg.getByTestId('media-staging-mb-input')).toBeVisible()
+    expect(ffmpeg.getByTestId('media-op-timeout-sec-input')).toBeVisible()
+    expect(ffmpeg.getByTestId('candidate-row-manual')).toBeVisible()
+    expect(ytdlpToggle).toHaveAttribute('aria-expanded', 'true')
+    await user.click(ytdlpToggle)
+    expect(ffmpegToggle).toHaveAttribute('aria-expanded', 'true')
+    expect(ytdlpToggle).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('explains fnOS pairing limitations without querying unsupported bridge services', async () => {
+    transport.platform = 'web'
+    useOperatorSession.setState({
+      status: { mode: 'fnosGateway', authed: true, canLogout: false },
+    })
+    render(
+      <IntegrationDialog
+        open={true}
+        onClose={() => {}}
+        labelKey="settings.cards.integration.title"
+        descKey="settings.cards.integration.desc"
+      />
+    )
+    expect(
+      await screen.findByText(
+        'Client pairing is not available in this installation.'
+      )
+    ).toBeInTheDocument()
+    await waitFor(() => expect(transport.invoke).toHaveBeenCalled())
+    expect(
+      vi
+        .mocked(transport.invoke)
+        .mock.calls.some(([channel]) => String(channel).startsWith('bridge:'))
+    ).toBe(false)
+    expect(
+      screen.queryByRole('heading', { name: /browser extensions/i })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('heading', { name: /command-line tools/i })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', { name: /media tools/i })
+    ).toBeInTheDocument()
+  })
+
+  it.each([undefined, 'disabled', 'invalidConfiguration'] as const)(
+    'guides fnOS administrators to package settings and retains CLI with reason %s',
+    async (extensionPairingIssue) => {
+      transport.platform = 'web'
+      useOperatorSession.setState({
+        status: {
+          mode: 'fnosGateway',
+          authed: true,
+          canLogout: false,
+          clientPairing: { cli: true, extension: false },
+          extensionPairingIssue,
+        },
+      })
+      render(
+        <IntegrationDialog
+          open={true}
+          onClose={() => {}}
+          labelKey="settings.cards.integration.title"
+          descKey="settings.cards.integration.desc"
+        />
+      )
+      expect(
+        await screen.findByRole('heading', { name: /command-line tools/i })
+      ).toBeInTheDocument()
+      expect(
+        screen.getByRole('switch', {
+          name: 'Allow external clients to connect',
+        })
+      ).toBeInTheDocument()
+      expect(
+        screen.queryByRole('heading', { name: /browser extensions/i })
+      ).not.toBeInTheDocument()
+      expect(
+        screen.getByText(/In fnOS, open Motrix application settings/)
+      ).toBeVisible()
+      expect(
+        screen.getByRole('link', { name: i18n.t('settings.common.openHelp') })
+      ).toHaveAttribute('href', 'https://motrix.app/manual/fnos/')
+      expect(
+        screen.queryByText(/not available in this installation/)
+      ).toBeNull()
+      expect(Boolean(screen.queryByText(/Check the WS\/WSS/))).toBe(
+        extensionPairingIssue === 'invalidConfiguration'
+      )
+      await waitFor(() =>
+        expect(transport.invoke).toHaveBeenCalledWith(
+          'bridge:listPendingPairRequests'
+        )
+      )
+      expect(transport.invoke).not.toHaveBeenCalledWith('bridge:listTrusted')
+      expect(transport.invoke).not.toHaveBeenCalledWith('bridge:getStatus')
+    }
+  )
+
+  it('keeps DSM configuration in NAS settings without showing fnOS instructions', async () => {
+    transport.platform = 'web'
+    useOperatorSession.setState({
+      status: {
+        mode: 'synologyDsm',
+        authed: true,
+        canLogout: false,
+        clientPairing: { cli: true, extension: false },
+        nasCapabilities: {
+          settings: true,
+          fileActions: true,
+          torrentPicker: true,
+          clientGateway: true,
+        },
+      },
+    })
+    render(
+      <IntegrationDialog
+        open={true}
+        onClose={() => {}}
+        labelKey="settings.cards.integration.title"
+        descKey="settings.cards.integration.desc"
+      />
+    )
+    expect(
+      await screen.findByRole('link', {
+        name: i18n.t('settings.nas.openSettings'),
+      })
+    ).toHaveAttribute('href', '#/settings/nas')
+    expect(
+      screen.queryByText(/In fnOS, open Motrix application settings/)
+    ).toBeNull()
+  })
+
+  it.each(['listenerUnavailable', 'originMismatch'] as const)(
+    'shows %s alongside the enabled fnOS pairing controls',
+    async (extensionPairingIssue) => {
+      transport.platform = 'web'
+      const status = {
+        mode: 'fnosGateway' as const,
+        authed: true,
+        canLogout: false,
+        clientPairing: { cli: true, extension: true },
+        extensionPairingIssue,
+      }
+      useOperatorSession.setState({ status })
+      const fetch = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(Response.json(status))
+      try {
+        render(
+          <IntegrationDialog
+            open={true}
+            onClose={() => {}}
+            labelKey="settings.cards.integration.title"
+            descKey="settings.cards.integration.desc"
+          />
+        )
+        expect(
+          await screen.findByText(
+            i18n.t(`settings.integration.fnos.${extensionPairingIssue}`)
+          )
+        ).toBeVisible()
+        expect(
+          screen.getByRole('heading', { name: /browser extensions/i })
+        ).toBeVisible()
+        expect(
+          screen.queryByText(/In fnOS, open Motrix application settings/)
+        ).toBeNull()
+        expect(fetch).toHaveBeenCalledOnce()
+      } finally {
+        fetch.mockRestore()
+      }
+    }
+  )
 
   it('renders the four top-level section headings', async () => {
     render(
@@ -124,7 +414,7 @@ describe('IntegrationDialog scaffold', () => {
       />
     )
     expect(
-      await screen.findByRole('heading', { name: /system protocols/i })
+      await screen.findByRole('heading', { name: /default app/i })
     ).toBeTruthy()
     expect(
       screen.getByRole('heading', { name: /browser extensions/i })
@@ -147,7 +437,7 @@ describe('IntegrationDialog scaffold', () => {
     )
 
     expect(
-      screen.queryByRole('heading', { name: /system protocols/i })
+      screen.queryByRole('heading', { name: /default app/i })
     ).not.toBeInTheDocument()
     expect(
       await screen.findByRole('heading', { name: /browser extensions/i })
@@ -171,7 +461,9 @@ describe('IntegrationDialog scaffold', () => {
     expect(
       local.compareDocumentPosition(remote) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy()
-    expect(screen.getByText(/local CLI connects automatically/i)).toBeTruthy()
+    expect(
+      screen.getByText(/Run motrix in a terminal to control this app/i)
+    ).toBeTruthy()
   })
 
   it('renders the complete manual-only unsupported CLI recovery state', async () => {
@@ -184,7 +476,8 @@ describe('IntegrationDialog scaffold', () => {
       />
     )
 
-    expect(await screen.findByRole('status')).toHaveTextContent(
+    const cli = screen.getByRole('region', { name: 'Command-line tools' })
+    expect(await within(cli).findByRole('status')).toHaveTextContent(
       'Manual install'
     )
     expect(
@@ -203,7 +496,7 @@ describe('IntegrationDialog scaffold', () => {
         async (channel, ...args) => {
           if (channel === 'command:updateSettings') {
             if (!saved) throw new Error('Save failed')
-            return { ok: true }
+            return { saved: true }
           }
           return original(channel, ...args)
         }
@@ -219,7 +512,11 @@ describe('IntegrationDialog scaffold', () => {
           />
         )
         fireEvent.click(
-          await screen.findByRole('button', { name: 'Show detection details' })
+          within(
+            await screen.findByRole('region', { name: 'FFmpeg' })
+          ).getByRole('button', {
+            name: i18n.t('settings.integration.media.advanced'),
+          })
         )
         fireEvent.click(
           screen.getByRole('button', { name: 'Edit custom FFmpeg path' })
@@ -277,7 +574,7 @@ describe('IntegrationDialog scaffold', () => {
         }
       }
       if (channel === 'command:updateSettings') {
-        return { ok: true, protocolAssociationApplied: false }
+        return { saved: true, protocolAssociationApplied: false }
       }
       if (
         channel === 'bridge:listPaired' ||
@@ -289,6 +586,11 @@ describe('IntegrationDialog scaffold', () => {
       if (channel === 'bridge:getStatus') {
         return bridgeStatus.current
       }
+      if (channel === 'query:getSettings')
+        return Promise.resolve({
+          app: DEFAULT_APP_SETTINGS,
+          media: DEFAULT_MEDIA_SETTINGS,
+        })
       if (channel === 'query:getFfmpegDetection') {
         return { active: null, candidates: [] }
       }

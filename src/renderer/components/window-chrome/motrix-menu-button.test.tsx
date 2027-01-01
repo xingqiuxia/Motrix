@@ -160,12 +160,14 @@ describe('MotrixMenuButton', () => {
       'app-no-drag',
       'h-7',
       'w-[72px]',
-      'pl-2',
-      'pr-1'
+      'ps-2',
+      'pe-1'
     )
     const logo = trigger.querySelector('[data-slot="motrix-menu-logo"]')
     expect(logo).toHaveClass('h-2.5', 'w-11', 'bg-foreground')
-    expect(logo).toHaveStyle({ maskImage: 'url("./mo-logo.svg")' })
+    expect(logo).toHaveStyle({
+      maskImage: `url("${new URL('./mo-logo.svg', document.baseURI).href}")`,
+    })
 
     await user.click(trigger)
     await waitFor(() => expect(mocks.refresh).toHaveBeenCalledTimes(1))

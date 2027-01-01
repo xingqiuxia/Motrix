@@ -1,8 +1,9 @@
 import '@testing-library/jest-dom/vitest'
 import '@renderer/lib/i18n'
+import { applyRendererLocale } from '@renderer/lib/i18n'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { StatusTitleMenu } from './status-title-menu'
 
 beforeAll(() => {
@@ -16,6 +17,32 @@ beforeAll(() => {
 const counts = { all: 12, active: 4, completed: 7, error: 1 }
 
 describe('StatusTitleMenu', () => {
+  beforeEach(async () => {
+    await applyRendererLocale('en-US')
+  })
+
+  it.each([
+    ['es', 'all', 'Todas las descargas'],
+    ['es', 'active', 'Descargas activas'],
+    ['es', 'completed', 'Descargas completadas'],
+    ['es', 'error', 'Descargas fallidas'],
+    ['fr', 'all', 'Tous les téléchargements'],
+    ['de', 'active', 'Aktive Downloads'],
+    ['zh-CN', 'all', '全部下载'],
+    ['zh-TW', 'all', '全部下載'],
+  ] as const)(
+    'renders a complete %s heading for %s without joining standalone labels',
+    async (locale, tab, heading) => {
+      await applyRendererLocale(locale)
+      render(
+        <StatusTitleMenu tab={tab} onTabChange={vi.fn()} counts={counts} />
+      )
+
+      expect(screen.getByRole('heading', { name: heading })).toBeVisible()
+      expect(screen.getByRole('button', { name: heading })).toBeVisible()
+    }
+  )
+
   it('renders the current status in the heading', () => {
     render(
       <StatusTitleMenu tab="active" onTabChange={vi.fn()} counts={counts} />
@@ -50,14 +77,5 @@ describe('StatusTitleMenu', () => {
       await screen.findByRole('menuitem', { name: /completed/i })
     )
     expect(onTabChange).toHaveBeenCalledWith('completed')
-  })
-
-  it('positions the trigger for window-chrome stacking', () => {
-    render(<StatusTitleMenu tab="all" onTabChange={vi.fn()} counts={counts} />)
-    const trigger = screen.getByRole('button', { name: /downloads/i })
-    // `relative` gives the trigger its own stacking context so it can be
-    // z-layered against the fixed WindowChrome drag strip (the exact z is
-    // tuned in the component). The app-region itself isn't observable in jsdom.
-    expect(trigger).toHaveClass('relative')
   })
 })

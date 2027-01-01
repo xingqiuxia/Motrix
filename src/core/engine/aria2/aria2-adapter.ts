@@ -1,6 +1,9 @@
+import { createHash } from 'node:crypto'
 import { access, mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { TaskCookieError } from '@core/engine/task-cookie-error'
+import { isDownloadFilename } from '@core/fs/finalize-path'
 import { getLogger } from '@core/logger'
 import {
   extractAria2ProxyCredentials,
@@ -9,6 +12,16 @@ import {
 } from '@core/proxy/aria2-proxy-routing'
 import { admitDownloadSources } from '@core/task/source-admission'
 import { AppError, ErrorCode } from '@shared/errors'
+import { formatFileSelection } from '@shared/lib/file-selection-ranges'
+import {
+  assertValidHttpHeader,
+  assertValidHttpHeaderLine,
+  isValidHttpHeaderValue,
+} from '@shared/lib/http-header-validation'
+import type {
+  LegacyCheckpointImport,
+  LegacyCheckpointReconcile,
+} from '@shared/schemas/legacy-checkpoint'
 import type {
   EngineCapability,
   EngineFeatureReport,
@@ -28,15 +41,26 @@ import type { TuningContext } from '@shared/types/tuning'
 import { probeQuick } from '../../probe/disk-probe'
 import type {
   AddTorrentParams,
+  BtTrackerPolicy,
   CreateDownloadParams,
   DirectResourceMetadataProfile,
   DownloadCookie,
   EngineAdapter,
+  HttpRetryProxyMode,
+  LegacyBtBindingProof,
+  LegacyHttpBindingProof,
 } from '../engine-adapter'
 import { DIRECT_RESOURCE_METADATA_PROFILE } from '../engine-adapter'
+import { Aria2LegacyCheckpoint } from './aria2-legacy-checkpoint'
+import {
+  pinLegacyHttpOptions,
+  verifyLegacyHttpBinding,
+} from './aria2-legacy-http'
+import { legacyWirePath } from './aria2-legacy-path'
 import type { Aria2RpcClient } from './aria2-rpc-client'
 import { recommend } from './aria2-tuning'
 import { isConnectionLimitRangeError, isNotFoundError } from './error-utils'
+import { prepareAria2TaskCookies } from './task-cookies'
 
 /**
  * Per-multicall cap for removeDownloadResults. One unbounded batch must
@@ -48,7 +72,7 @@ import { isConnectionLimitRangeError, isNotFoundError } from './error-utils'
  * defaults to unlimited) and merges them into tellStopped.
  */
 const REMOVE_RESULT_CHUNK_SIZE = 100
-const RESERVED_TASK_PROXY_OPTIONS = new Set([
+const HTTP_PROXY_OPTIONS = [
   'all-proxy',
   'all-proxy-user',
   'all-proxy-passwd',
@@ -58,12 +82,63 @@ const RESERVED_TASK_PROXY_OPTIONS = new Set([
   'https-proxy',
   'https-proxy-user',
   'https-proxy-passwd',
+  'no-proxy',
+  'proxy-method',
+] as const
+const RESERVED_TASK_PROXY_OPTIONS = new Set([
+  ...HTTP_PROXY_OPTIONS,
   'ftp-proxy',
   'ftp-proxy-user',
   'ftp-proxy-passwd',
-  'no-proxy',
-  'proxy-method',
 ])
+
+// 禁止通过 extraEngineOptions 覆盖引擎路径、会话落盘与外部钩子命令选项
+const RESERVED_ENGINE_SECURITY_OPTIONS = new Set([
+  'dir',
+  'out',
+  'index-out',
+  'save-session',
+  'on-download-complete',
+  'on-download-error',
+  'on-download-start',
+  'on-download-pause',
+  'on-download-stop',
+  'on-bt-download-complete',
+])
+
+function assertSafeExtraEngineOption(
+  key: string,
+  value: string | string[]
+): void {
+  const lower = key.toLowerCase()
+  if (RESERVED_TASK_PROXY_OPTIONS.has(lower)) {
+    throw new TypeError(`Reserved aria2 proxy option: ${key}`)
+  }
+  if (RESERVED_ENGINE_SECURITY_OPTIONS.has(lower)) {
+    throw new TypeError(`Reserved aria2 security option: ${key}`)
+  }
+  if (lower === 'header') {
+    const lines = Array.isArray(value) ? value : [value]
+    for (const line of lines) {
+      assertValidHttpHeaderLine(line)
+    }
+  } else if (lower === 'referer' || lower === 'user-agent') {
+    if (Array.isArray(value) || !isValidHttpHeaderValue(value)) {
+      throw new TypeError(`Invalid aria2 HTTP option value: ${key}`)
+    }
+  }
+}
+
+function assertSafeOutputFilename(saveDir: string, filename: string): void {
+  if (!isDownloadFilename(filename)) {
+    throw new TypeError('Task output filename must be a single safe filename')
+  }
+  const resolvedDir = path.resolve(saveDir)
+  const resolvedTarget = path.resolve(resolvedDir, filename)
+  if (path.dirname(resolvedTarget) !== resolvedDir) {
+    throw new TypeError('Task output filename escapes save directory')
+  }
+}
 
 type FileAccess = (filePath: string) => Promise<void>
 
@@ -96,7 +171,7 @@ export async function directResourceMetadataProfileFromGlobalOptions(
     hasEffectiveCumulativeValue(options.header) ||
     AMBIENT_HTTP_TEXT_OPTIONS.some((name) => options[name]?.length > 0) ||
     AMBIENT_HTTP_TRUE_OPTIONS.some((name) => isAria2True(options[name])) ||
-    options['http-accept-gzip'] !== 'true' ||
+    options['http-accept-gzip'] !== 'false' ||
     options['no-want-digest-header'] !== 'false'
   ) {
     return null
@@ -119,6 +194,7 @@ export async function directResourceMetadataProfileFromGlobalOptions(
 import {
   buildFeatureReport,
   hasDurableRemoveSemantics,
+  hasHttpRetryProxyRefresh,
   isMotrixFork,
   STANDARD_ARIA2_CONNECTION_LIMIT,
 } from './feature-report'
@@ -130,6 +206,41 @@ import {
 } from './translate'
 
 export class Aria2Adapter implements EngineAdapter {
+  private btTrackerPolicy?: BtTrackerPolicy
+  configureBtTrackerPolicy(policy: BtTrackerPolicy): void {
+    this.btTrackerPolicy = policy
+  }
+  async setTaskBtTracker(
+    engineTaskId: string,
+    trackers: string[]
+  ): Promise<void> {
+    await this.rpc.changeOption(engineTaskId, {
+      'bt-tracker': trackers.join(','),
+    })
+  }
+  private async applyBtTrackerPolicy(
+    options: Record<string, string | string[]>,
+    gid?: string,
+    metadata?: Uint8Array,
+    isPrivate?: boolean
+  ): Promise<void> {
+    if (!this.btTrackerPolicy) return
+    const raw = options['bt-tracker']
+    const manual = (Array.isArray(raw) ? raw : (raw ?? '').split(',')).filter(
+      Boolean
+    )
+    const policy = await this.btTrackerPolicy({
+      engineGid: gid,
+      metadata,
+      isPrivate,
+      manual,
+    })
+    options['bt-tracker'] = policy.trackers.join(',')
+    // Subscription exclusions select supplements; never exclude native trackers.
+    options['bt-exclude-tracker'] = ''
+    if (policy.isPrivate) options['enable-peer-exchange'] = 'false'
+  }
+
   private readonly log = getLogger('aria2-adapter')
   private capability: EngineCapability = {
     http: true,
@@ -147,6 +258,8 @@ export class Aria2Adapter implements EngineAdapter {
     hasMoveStorage: false,
   }
   private connectionOptionLimit: number | null = null
+  private httpRetryMethods: Promise<boolean> | null = null
+  private httpRetryGeneration = 0
   private directResourceMetadataProfile: DirectResourceMetadataProfile | null =
     null
 
@@ -257,6 +370,8 @@ export class Aria2Adapter implements EngineAdapter {
   }
 
   async connect(): Promise<void> {
+    this.httpRetryMethods = null
+    this.httpRetryGeneration++
     // RPC connection lifecycle is managed by EngineSupervisor.
     // The adapter uses connect() to probe engine capabilities.
     try {
@@ -278,6 +393,8 @@ export class Aria2Adapter implements EngineAdapter {
   }
 
   async disconnect(): Promise<void> {
+    this.httpRetryMethods = null
+    this.httpRetryGeneration++
     // Disconnection is managed by EngineSupervisor.
   }
 
@@ -289,6 +406,10 @@ export class Aria2Adapter implements EngineAdapter {
     return this.featureReport
   }
 
+  prepareDownloadCookies(cookies: readonly DownloadCookie[]) {
+    return prepareAria2TaskCookies(cookies)
+  }
+
   /**
    * Inject the feature report the EngineSupervisor already probed. Production
    * never calls `connect()`, so without this the adapter would keep its
@@ -296,6 +417,8 @@ export class Aria2Adapter implements EngineAdapter {
    * durable-remove trust gate would silently treat every engine as safe.
    */
   setFeatureReport(report: EngineFeatureReport): void {
+    this.httpRetryMethods = null
+    this.httpRetryGeneration++
     this.featureReport = report
     this.connectionOptionLimit = isMotrixFork(report)
       ? null
@@ -370,6 +493,27 @@ export class Aria2Adapter implements EngineAdapter {
   }
 
   async createDownload(params: CreateDownloadParams): Promise<string> {
+    if (params.cookies !== undefined) {
+      const prepared = prepareAria2TaskCookies(params.cookies)
+      // Only admission may choose a reduced credential set. Later corruption or
+      // mutation must not silently change a task after its durable intent exists.
+      const incompatible = prepared.discarded.find(
+        (d) => d.reason !== 'expired' && d.reason !== 'duplicate'
+      )
+      if (incompatible) throw new TaskCookieError(incompatible)
+      params = {
+        ...params,
+        cookies: prepared.cookies,
+      }
+    }
+    if (
+      params.legacyCheckpointActivation &&
+      !(await this.supportsLegacyHttpActivation())
+    )
+      throw new AppError(
+        ErrorCode.EngineFeatureUnavailable,
+        'legacyImport.errors.httpRequestUnsupported'
+      )
     params = {
       ...params,
       uris: admitDownloadSources(params.uris, 'engine').map(
@@ -405,7 +549,10 @@ export class Aria2Adapter implements EngineAdapter {
         : {}),
       dir: params.saveDir,
     }
-    if (params.filename) options.out = params.filename
+    if (params.filename) {
+      assertSafeOutputFilename(params.saveDir, params.filename)
+      options.out = params.filename
+    }
     if (params.dlLimit) {
       options['max-download-limit'] = String(params.dlLimit)
     }
@@ -420,14 +567,12 @@ export class Aria2Adapter implements EngineAdapter {
     }
     const requestHeaders = Object.entries(params.headers ?? {})
     if (metadataProfile === DIRECT_RESOURCE_METADATA_PROFILE) {
-      // An empty custom field suppresses aria2's built-in Cookie/AuthConfig
-      // values while preserving the exact field presence mirrored by Undici.
-      // Explicit task values always win.
+      // An empty Cookie field suppresses aria2's process-wide CookieStorage.
+      // Authorization is omitted unless explicitly supplied: the scalar
+      // options below disable ambient credentials without sending an empty
+      // authentication header, which signed artifact URLs may reject.
       if (!hasRequestHeader(requestHeaders, 'cookie')) {
         requestHeaders.push(['Cookie', ''])
-      }
-      if (!hasRequestHeader(requestHeaders, 'authorization')) {
-        requestHeaders.push(['Authorization', ''])
       }
     }
     if (
@@ -440,7 +585,10 @@ export class Aria2Adapter implements EngineAdapter {
       requestHeaders.push(['Accept', '*/*'])
     }
     if (requestHeaders.length > 0) {
-      options.header = requestHeaders.map(([key, value]) => `${key}: ${value}`)
+      options.header = requestHeaders.map(([key, value]) => {
+        assertValidHttpHeader(key, value)
+        return `${key}: ${value}`
+      })
     }
     if (params.userAgent !== undefined) {
       if (hasC0OrDel(params.userAgent)) {
@@ -467,14 +615,12 @@ export class Aria2Adapter implements EngineAdapter {
       options['http-user'] = ''
       options['http-passwd'] = ''
       options['http-auth-challenge'] = 'false'
-      options['http-accept-gzip'] = 'true'
+      options['http-accept-gzip'] = 'false'
       options['no-want-digest-header'] = 'false'
     }
     if (params.extraEngineOptions) {
       for (const [k, v] of Object.entries(params.extraEngineOptions)) {
-        if (RESERVED_TASK_PROXY_OPTIONS.has(k.toLowerCase())) {
-          throw new TypeError(`Reserved aria2 proxy option: ${k}`)
-        }
+        assertSafeExtraEngineOption(k, v)
         options[k] = v
       }
     }
@@ -545,13 +691,27 @@ export class Aria2Adapter implements EngineAdapter {
       options['always-resume'] = 'true'
     }
     options.continue = resumePolicy === 'sequential-prefix' ? 'true' : 'false'
+    await pinLegacyHttpOptions(
+      params,
+      options,
+      new Aria2LegacyCheckpoint(this.rpc)
+    )
 
     // A magnet can spawn a BT payload with HTTP Web Seeds. Their 404s must
     // not halt the entire torrent before a healthy source sends any data.
     if (params.uris.some((uri) => /^magnet:/i.test(uri))) {
       options['max-file-not-found'] = '0'
+      await this.applyBtTrackerPolicy(options, requestedGid)
     }
 
+    if (params.retainRequestContext) {
+      if (!(await this.supportsDirectTaskRetry()))
+        throw new AppError(
+          ErrorCode.EngineFeatureUnavailable,
+          'Engine request retention is unavailable'
+        )
+      options['http-resume-context'] = 'true'
+    }
     const actualGid = await this.addUriWithConnectionFallback(
       params.uris,
       options,
@@ -710,7 +870,83 @@ export class Aria2Adapter implements EngineAdapter {
     return translateGlobalStat(raw)
   }
 
+  async supportsLegacyBtActivation(): Promise<boolean> {
+    const report = await this.rpc.getVersion()
+    return (
+      report.enabledFeatures.includes('LegacyTorrentMetadataV1') &&
+      (await this.supportsLegacyCheckpointImport())
+    )
+  }
+
+  async verifyLegacyBtBinding(input: LegacyBtBindingProof): Promise<boolean> {
+    const task = await this.getTaskStatus(input.engineTaskId)
+    if (
+      !task ||
+      task.engineTaskId !== input.engineTaskId ||
+      task.infoHash?.toLowerCase() !== input.infoHash
+    )
+      return false
+    const [files, options, trackers] = await Promise.all([
+      this.getTaskFiles(input.engineTaskId),
+      this.getEngineTaskOptions(input.engineTaskId),
+      this.getTaskBtTracker(input.engineTaskId),
+    ])
+    const selected = new Set(input.selectedFiles)
+    return (
+      files.length === input.files.length &&
+      files.every(
+        (file, index) =>
+          file.index === index &&
+          file.path === legacyWirePath(input.files[index].path) &&
+          file.size === input.files[index].length &&
+          file.selected === selected.has(index)
+      ) &&
+      options !== null &&
+      options.dir === legacyWirePath(input.saveDir) &&
+      options['bt-seed-unverified'] === 'false' &&
+      options['bt-hash-check-seed'] === 'false' &&
+      Number(options['seed-time']) === 0 &&
+      Number(options['seed-ratio']) === 0 &&
+      options['bt-remove-unselected-file'] === 'false' &&
+      options['allow-overwrite'] === 'false' &&
+      options['auto-file-renaming'] === 'false' &&
+      options['remove-control-file'] === 'false' &&
+      options['check-integrity'] === 'true' &&
+      trackers.join(',') === input.trackers.join(',')
+    )
+  }
+
+  async verifyLegacyHttpBinding(
+    input: LegacyHttpBindingProof
+  ): Promise<boolean> {
+    if (!(await this.supportsLegacyHttpActivation())) return false
+    return verifyLegacyHttpBinding(this.rpc, input)
+  }
+
+  async supportsLegacyHttpActivation(): Promise<boolean> {
+    if (!(await this.supportsLegacyCheckpointImport())) return false
+    if (
+      !(await this.rpc.getVersion()).enabledFeatures.includes(
+        'HttpRedirectPolicyV1'
+      )
+    )
+      return false
+    const options = await this.rpc.getGlobalOption()
+    const header = options.header as unknown
+    // aria2 accumulates global and per-task header options. An empty Cookie
+    // suppresses CookieStorage, but cannot remove inherited header lines.
+    return (
+      header === undefined ||
+      header === '' ||
+      (Array.isArray(header) &&
+        header.every((line) => typeof line === 'string' && !line.trim()))
+    )
+  }
+
   async addTorrent(params: AddTorrentParams): Promise<string> {
+    const legacyMetadata = params.legacyCheckpointActivation
+      ? Buffer.from(params.metadata)
+      : null
     const extraGid = params.extraEngineOptions?.gid
     if (extraGid !== undefined && typeof extraGid !== 'string') {
       throw new TypeError(
@@ -731,7 +967,7 @@ export class Aria2Adapter implements EngineAdapter {
       }
     }
     if (params.selectedFiles?.length) {
-      opts['select-file'] = params.selectedFiles.join(',')
+      opts['select-file'] = formatFileSelection(params.selectedFiles, 1)
     }
     if (params.outputRoot !== undefined && !path.isAbsolute(params.outputRoot))
       throw new TypeError('Torrent output root must be absolute')
@@ -772,11 +1008,6 @@ export class Aria2Adapter implements EngineAdapter {
     if (params.checkIntegrity) {
       opts['check-integrity'] = 'true'
     }
-    if (params.isPrivate) {
-      // Private torrents must not announce to global trackers (BEP-27).
-      // Override aria2's engine-wide bt-tracker default with empty string.
-      opts['bt-tracker'] = ''
-    }
     if (params.prioritizePreviewPieces) {
       opts['bt-prioritize-piece'] = 'head=10M,tail=10M'
     }
@@ -788,11 +1019,69 @@ export class Aria2Adapter implements EngineAdapter {
     }
     if (params.extraEngineOptions) {
       for (const [k, v] of Object.entries(params.extraEngineOptions)) {
-        if (RESERVED_TASK_PROXY_OPTIONS.has(k.toLowerCase())) {
-          throw new TypeError(`Reserved aria2 proxy option: ${k}`)
-        }
+        assertSafeExtraEngineOption(k, v)
         opts[k] = v
       }
+    }
+    if (params.preserveExistingFiles)
+      Object.assign(opts, {
+        'allow-overwrite': 'false',
+        'auto-file-renaming': 'false',
+        'check-integrity': 'true',
+        'bt-seed-unverified': 'false',
+        'bt-remove-unselected-file': 'false',
+      })
+    if (params.legacyCheckpointActivation) {
+      if (
+        !params.pause ||
+        !requestedGid ||
+        !params.selectedFiles?.length ||
+        params.outputRoot ||
+        params.outputFilePaths
+      )
+        throw new TypeError('Invalid legacy torrent activation')
+      const allowed = new Set(['bt-tracker'])
+      if (
+        Object.keys(params.extraEngineOptions ?? {}).some(
+          (key) => !allowed.has(key)
+        )
+      )
+        throw new TypeError('Unexpected legacy torrent options')
+      // Pin after extras so neither ambient settings nor global tracker policy can override consent.
+      Object.assign(opts, {
+        dir: params.saveDir,
+        pause: 'true',
+        'select-file': formatFileSelection(params.selectedFiles, 1),
+        'allow-overwrite': 'false',
+        'auto-file-renaming': 'false',
+        'remove-control-file': 'false',
+        'check-integrity': 'true',
+        'bt-seed-unverified': 'false',
+        'bt-hash-check-seed': 'false',
+        'seed-time': '0',
+        'seed-ratio': '0.0',
+        'bt-remove-unselected-file': 'false',
+        'file-allocation': 'none',
+        'rpc-save-upload-metadata': 'false',
+        'bt-save-metadata': 'false',
+        'bt-exclude-tracker': '',
+        'enable-peer-exchange': 'false',
+        'bt-enable-lpd': 'false',
+      })
+    } else
+      await this.applyBtTrackerPolicy(
+        opts,
+        requestedGid,
+        params.metadata,
+        params.isPrivate
+      )
+    if (params.isPrivate && !params.legacyCheckpointActivation) {
+      // Apply after extra options: private torrents keep their own trackers.
+      // A configured policy can restore explicitly owned private-task edits.
+      // Without that provenance, no supplemental option is trusted.
+      if (!this.btTrackerPolicy) opts['bt-tracker'] = ''
+      opts['bt-exclude-tracker'] = ''
+      opts['enable-peer-exchange'] = 'false'
     }
     if (requestedGid !== undefined) {
       opts.gid = requestedGid
@@ -802,8 +1091,61 @@ export class Aria2Adapter implements EngineAdapter {
     // Web Seed cannot abort peers or other Web Seeds before their first byte.
     opts['max-file-not-found'] = '0'
     if (params.outputRoot) await mkdir(params.saveDir, { recursive: true })
-    const b64 = Buffer.from(params.metadata).toString('base64')
-    const actualGid = await this.rpc.addTorrent(b64, [], opts)
+    const b64 = (legacyMetadata ?? Buffer.from(params.metadata)).toString(
+      'base64'
+    )
+    let actualGid: string
+    if (params.legacyCheckpointActivation) {
+      const context = params.legacyCheckpointActivation
+      const reference = params.durableMetadata
+      if (
+        !reference ||
+        !legacyMetadata ||
+        !/^[a-f0-9]{64}$/.test(reference.digest) ||
+        createHash('sha256').update(legacyMetadata).digest('hex') !==
+          reference.digest ||
+        !/^[A-Za-z0-9_-]{16,128}$/.test(context.token) ||
+        ![reference.path, context.targetPath, params.saveDir].every(
+          (value) =>
+            path.isAbsolute(value) &&
+            path.normalize(value) === value &&
+            Buffer.byteLength(value) <= 4096 &&
+            [...value].every(
+              (char) => char.charCodeAt(0) > 31 && char.charCodeAt(0) !== 127
+            )
+        )
+      )
+        throw new AppError(
+          ErrorCode.InvalidSelection,
+          'Invalid durable torrent reference'
+        )
+      if (!(await this.supportsLegacyBtActivation()))
+        throw new AppError(
+          ErrorCode.EngineFeatureUnavailable,
+          'legacyImport.errors.checkpointUnavailable'
+        )
+      opts.dir = legacyWirePath(params.saveDir)
+      const input = {
+        token: context.token,
+        targetPath: legacyWirePath(context.targetPath),
+        metadataFile: legacyWirePath(reference.path),
+        metadataDigest: reference.digest,
+        metadata: b64,
+        options: opts,
+      }
+      if (Buffer.byteLength(JSON.stringify(input)) > 2 * 1024 * 1024 - 4096)
+        throw new AppError(
+          ErrorCode.InvalidSelection,
+          'legacyImport.errors.tooLarge'
+        )
+      actualGid = await this.rpc.addLegacyTorrentV1(input)
+    } else {
+      if (params.durableMetadata)
+        throw new TypeError(
+          'Durable torrent reference requires legacy activation'
+        )
+      actualGid = await this.rpc.addTorrent(b64, [], opts)
+    }
     if (
       requestedGid !== undefined &&
       actualGid.toLowerCase() !== requestedGid.toLowerCase()
@@ -831,6 +1173,122 @@ export class Aria2Adapter implements EngineAdapter {
     )
   }
 
+  supportsDirectTaskRetry(): Promise<boolean> {
+    if (
+      !this.featureReport.hasSqlitePersistence ||
+      typeof this.rpc.listMethods !== 'function'
+    )
+      return Promise.resolve(false)
+    const generation = this.httpRetryGeneration
+    this.httpRetryMethods ??= this.rpc
+      .listMethods()
+      .then((methods) => {
+        if (generation !== this.httpRetryGeneration)
+          throw new Error(
+            'Engine changed during HTTP retry capability discovery'
+          )
+        return (
+          methods.includes('aria2.getHttpRetryStatusV1') &&
+          methods.includes('aria2.retryHttpDownloadV1')
+        )
+      })
+      .catch((error) => {
+        if (generation === this.httpRetryGeneration)
+          this.httpRetryMethods = null
+        throw error
+      })
+    return this.httpRetryMethods
+  }
+
+  async canRetryDirectTask(input: {
+    engineTaskId: string
+    uri: string
+    outputPath: string
+  }): Promise<boolean> {
+    if (!(await this.supportsDirectTaskRetry())) return false
+    const result = await this.rpc.getHttpRetryStatusV1(
+      input.engineTaskId,
+      input.uri,
+      input.outputPath
+    )
+    return result.available === 'true'
+  }
+
+  async getHttpRetryProxyMode(
+    gid: string,
+    hasRequestHeaders: boolean
+  ): Promise<HttpRetryProxyMode> {
+    const refresh = hasHttpRetryProxyRefresh(this.featureReport.version)
+    if (refresh && !hasRequestHeaders) return 'current'
+
+    // A retained Proxy-Authorization header belongs to the original route.
+    // The engine refuses a refresh even when the proxy did not change.
+    // Older engines silently ignore refreshes. In both cases require proof
+    // that the saved route matches before allowing a three-argument retry.
+    const generation = this.httpRetryGeneration
+    try {
+      const saved = await this.getEngineTaskOptions(gid)
+      if (!saved || generation !== this.httpRetryGeneration) return 'blocked'
+      const header = saved.header
+      const lines = Array.isArray(header) ? header : [header]
+      if (
+        hasRequestHeaders &&
+        (!lines.length ||
+          lines.some((line) => typeof line !== 'string' || !line.trim()))
+      )
+        return 'blocked'
+      if (
+        refresh &&
+        !lines.some(
+          (line) =>
+            typeof line === 'string' &&
+            /^\s*proxy-authorization\s*:/im.test(line)
+        )
+      ) {
+        return 'current'
+      }
+      const active = await this.rpc.getGlobalOption()
+      if (generation !== this.httpRetryGeneration) return 'blocked'
+      if (
+        HTTP_PROXY_OPTIONS.every(
+          (key) => typeof saved[key] === 'string' && saved[key] === active[key]
+        )
+      )
+        return 'saved'
+      return refresh ? 'blocked' : 'unsupported'
+    } catch {
+      // Never include RPC errors or option values in a retry diagnostic.
+      return 'blocked'
+    }
+  }
+
+  async retryDirectTask(input: {
+    engineTaskId: string
+    uri: string
+    outputPath: string
+    useGlobalProxy?: boolean
+  }): Promise<void> {
+    const generation = this.httpRetryGeneration
+    if (
+      !(await this.supportsDirectTaskRetry()) ||
+      generation !== this.httpRetryGeneration ||
+      (input.useGlobalProxy &&
+        !hasHttpRetryProxyRefresh(this.featureReport.version))
+    )
+      throw new AppError(
+        ErrorCode.EngineFeatureUnavailable,
+        'HTTP continuation is unavailable'
+      )
+    const gid = await this.rpc.retryHttpDownloadV1(
+      input.engineTaskId,
+      input.uri,
+      input.outputPath,
+      input.useGlobalProxy === true
+    )
+    if (gid !== input.engineTaskId)
+      throw new Error('HTTP continuation changed the engine task identity')
+  }
+
   async getCheckpointStatus(
     outputPath: string
   ): Promise<'present' | 'absent' | null> {
@@ -852,6 +1310,22 @@ export class Aria2Adapter implements EngineAdapter {
       }
       throw error
     }
+  }
+
+  supportsLegacyCheckpointImport(): Promise<boolean> {
+    return new Aria2LegacyCheckpoint(this.rpc).supported()
+  }
+
+  inspectLegacyCheckpoint(bytes: Uint8Array) {
+    return new Aria2LegacyCheckpoint(this.rpc).inspect(bytes)
+  }
+
+  importLegacyCheckpoint(input: LegacyCheckpointImport) {
+    return new Aria2LegacyCheckpoint(this.rpc).import(input)
+  }
+
+  reconcileLegacyCheckpoint(input: LegacyCheckpointReconcile) {
+    return new Aria2LegacyCheckpoint(this.rpc).reconcile(input)
   }
 
   async removeDownloadResult(engineTaskId: string): Promise<void> {

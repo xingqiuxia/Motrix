@@ -1,4 +1,6 @@
+import { SubtitleDownloadStatus } from '@renderer/components/add-task/media-selection-dialog'
 import { CopyButton } from '@renderer/components/desktop-kit/copy-button'
+import { ResetIcon, StatusErrorIcon } from '@renderer/components/icons'
 import {
   Alert,
   AlertAction,
@@ -6,6 +8,7 @@ import {
   AlertTitle,
 } from '@renderer/components/ui/alert'
 import { Button } from '@renderer/components/ui/button'
+import { Input } from '@renderer/components/ui/input'
 import {
   Tooltip,
   TooltipContent,
@@ -17,7 +20,7 @@ import { resolveFailureReason } from '@renderer/lib/failure-reason'
 import { formatDurationHMS, formatProgressPercent } from '@renderer/lib/format'
 import type { DownloadTask } from '@shared/types/task'
 import { TaskStatus, TaskType } from '@shared/types/task'
-import { canAttemptRetry } from '@shared/types/task-actions'
+import { canOfferRetry } from '@shared/types/task-actions'
 import {
   getDownloadProgress,
   getOutputSize,
@@ -25,7 +28,7 @@ import {
   isMediaTask,
   mediaProgressPercent,
 } from '@shared/utils/media-progress'
-import { AlertCircleIcon, RotateCcw } from 'lucide-react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { StatusPill } from '../status-pill'
 import { getTaskEta, getTaskSpeed } from '../task-column-values'
@@ -63,7 +66,7 @@ function Row({
     <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
       <span className="text-muted-foreground">{label}</span>
       {typeof value === 'string' || typeof value === 'number' ? (
-        <span className="tabular-nums">{value}</span>
+        <bdi className="tabular-nums">{value}</bdi>
       ) : (
         value
       )}
@@ -74,6 +77,9 @@ function Row({
 function ErrorPanel({ task }: { task: DownloadTask }) {
   const { t, i18n } = useTranslation()
   const { onRetry } = useTaskActions([task])
+  const [sha256, setSha256] = useState('')
+  const [verifying, setVerifying] = useState(false)
+  const needsDigest = task.errorDetailKey === 'task.error.detail.sourceHash'
   const failure = resolveFailureReason(
     {
       errorCode: task.errorCode,
@@ -83,12 +89,12 @@ function ErrorPanel({ task }: { task: DownloadTask }) {
     },
     { t, exists: (key) => i18n.exists(key) }
   )
-  const showRetry = canAttemptRetry(task)
+  const showRetry = canOfferRetry(task)
 
   return (
     <div className="flex flex-col gap-2">
       <Alert variant="destructive" className="items-start">
-        <AlertCircleIcon />
+        <StatusErrorIcon />
         <AlertTitle>{failure.reason}</AlertTitle>
         {(failure.hint || failure.technicalDetail) && (
           <AlertDescription className="min-w-0">
@@ -100,7 +106,38 @@ function ErrorPanel({ task }: { task: DownloadTask }) {
             )}
           </AlertDescription>
         )}
-        {showRetry && (
+        {needsDigest && showRetry && (
+          <form
+            className="col-start-2 flex items-center gap-2"
+            onSubmit={async (event) => {
+              event.preventDefault()
+              if (verifying || !/^[0-9a-f]{64}$/i.test(sha256.trim())) return
+              setVerifying(true)
+              try {
+                await onRetry({ alt: false, sha256: sha256.trim() })
+              } finally {
+                setVerifying(false)
+              }
+            }}
+          >
+            <Input
+              aria-label={t('task.error.detail.sourceHash')}
+              placeholder="SHA-256"
+              value={sha256}
+              onChange={(event) => setSha256(event.target.value)}
+              autoComplete="off"
+              spellCheck={false}
+            />
+            <Button
+              size="xs"
+              type="submit"
+              disabled={verifying || !/^[0-9a-f]{64}$/i.test(sha256.trim())}
+            >
+              {t('common.retry')}
+            </Button>
+          </form>
+        )}
+        {showRetry && !needsDigest && (
           <AlertAction>
             <Button
               size="xs"
@@ -108,8 +145,8 @@ function ErrorPanel({ task }: { task: DownloadTask }) {
               className="self-start"
               onClick={() => void onRetry()}
             >
-              <RotateCcw data-icon="inline-start" />
-              {t('panel.downloads.action.retry')}
+              <ResetIcon data-icon="inline-start" />
+              {t('common.retry')}
             </Button>
           </AlertAction>
         )}
@@ -138,7 +175,12 @@ export function OverviewTab({
   const isBt = task.type === TaskType.Bt || task.type === TaskType.Magnet
   return (
     <div className="flex flex-col gap-3">
-      {task.status === TaskStatus.Error && <ErrorPanel task={task} />}
+      {task.status === TaskStatus.Completed && (
+        <SubtitleDownloadStatus taskId={task.id} />
+      )}
+      {task.status === TaskStatus.Error && (
+        <ErrorPanel key={task.id} task={task} />
+      )}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Card title={t('panel.downloads.inspector.overview.transfer')}>
           <Row
@@ -177,7 +219,7 @@ export function OverviewTab({
                   value={
                     muxProgress === null
                       ? '—'
-                      : `${mediaProgressPercent(muxProgress)}%`
+                      : `${mediaProgressPercent(muxProgress).toFixed(1)}%`
                   }
                 />
               )}
@@ -219,7 +261,7 @@ export function OverviewTab({
             value={
               progress === null
                 ? '—'
-                : `${media ? mediaProgressPercent(progress) : formatProgressPercent(progress)}%`
+                : `${(media ? mediaProgressPercent(progress) : formatProgressPercent(progress, 1)).toFixed(1)}%`
             }
           />
           <Row
@@ -268,7 +310,7 @@ export function OverviewTab({
           ) : (
             <Row
               label={t('panel.downloads.inspector.overview.connections')}
-              value={task.connections}
+              value={task.connections ?? '—'}
             />
           )}
         </Card>

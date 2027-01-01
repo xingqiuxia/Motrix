@@ -4,14 +4,18 @@ import {
   type InitializeResult,
   makeMdxpError,
 } from '@motrix/mdxp'
+import type { ExtensionHandoffModule } from '../extension-handoff'
 import type { MdxpSessionContext } from '../mdxp-session-context'
 
 export interface InitializeHandlerDeps {
+  handoffCapability?: ExtensionHandoffModule['capability']
   motrixVersion: string
   runtime: 'electron' | 'server'
   ffmpegAvailable: boolean | (() => Promise<boolean>)
   /** Read lazily so capabilities match the methods actually registered. */
   supportsTaskReveal: () => boolean
+  supportsDownloadDirectories?: () => boolean
+  supportsMediaFormats?: () => boolean
 }
 
 /**
@@ -89,6 +93,9 @@ async function buildResult(
       runtime: deps.runtime,
     },
     capabilities: {
+      ...(deps.handoffCapability
+        ? { downloadHandoff: deps.handoffCapability() }
+        : {}),
       ffmpegAvailable,
       selectionKinds: ffmpegAvailable
         ? ['direct', 'hls', 'dash', 'mux']
@@ -96,6 +103,8 @@ async function buildResult(
       progress: true,
       cancellation: true,
       taskReveal: deps.supportsTaskReveal(),
+      downloadDirectories: deps.supportsDownloadDirectories?.() === true,
+      mediaFormats: deps.supportsMediaFormats?.() === true,
     },
     serverAdapters: [],
   }

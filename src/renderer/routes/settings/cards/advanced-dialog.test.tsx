@@ -3,9 +3,13 @@ import '@renderer/lib/i18n'
 import '@testing-library/jest-dom/vitest'
 import { Commands } from '@shared/protocol/commands'
 import { Queries } from '@shared/protocol/queries'
+import { holdExitAnimation } from '@test-utils/hold-exit-animation'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const navigate = vi.fn()
+vi.mock('react-router', () => ({ useNavigate: () => navigate }))
 
 vi.mock('@renderer/lib/transport', () => ({
   transport: {
@@ -37,10 +41,13 @@ const SETTINGS_FIXTURE = {
 
 describe('<AdvancedDialog>', () => {
   beforeEach(() => {
+    navigate.mockClear()
     vi.stubGlobal('ResizeObserver', MockResizeObserver)
     vi.mocked(transport.invoke).mockReset()
     vi.mocked(transport.invoke).mockImplementation(async (channel: string) => {
       if (channel === Queries.GetSettings) return SETTINGS_FIXTURE
+      if (channel === Queries.GetSettingsFileLocation)
+        return { path: '/profile/settings.json' }
       return { saved: true, requiresRestart: false, changedRestartKeys: [] }
     })
   })
@@ -58,6 +65,22 @@ describe('<AdvancedDialog>', () => {
       expect(screen.getByDisplayValue('16800')).toBeInTheDocument()
     })
     expect(transport.invoke).toHaveBeenCalledWith(Queries.GetSettings)
+  })
+
+  it('keeps the settings file section throughout exit', async () => {
+    const props = {
+      onClose: vi.fn(),
+      labelKey: 'settings.cards.advanced.title',
+      descKey: 'settings.cards.advanced.desc',
+    }
+    const view = render(<AdvancedDialog open {...props} />)
+    const path = await screen.findByTitle('/profile/settings.json')
+    const dialog = screen.getByRole('dialog')
+    const finish = holdExitAnimation(dialog)
+    view.rerender(<AdvancedDialog open={false} {...props} />)
+    expect(dialog).toHaveAttribute('data-closed')
+    expect(dialog).toContainElement(path)
+    await finish()
   })
 
   it('aborts submit when no fields are dirty', async () => {
@@ -175,5 +198,103 @@ describe('<AdvancedDialog>', () => {
     expect(input).toHaveValue(17000)
     await user.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+  })
+  it.each(['0', '-1'])(
+    'does not interpret typed %s as another history mode',
+    async (value) => {
+      const close = vi.fn()
+      render(<AdvancedDialog open onClose={close} labelKey="" descKey="" />)
+      await screen.findByDisplayValue('16800')
+      const user = userEvent.setup()
+      await user.click(
+        screen.getByRole('combobox', { name: 'Completed recovery records' })
+      )
+      await user.click(
+        await screen.findByRole('option', { name: 'Latest records…' })
+      )
+      const count = screen.getByRole('spinbutton', { name: 'Records to keep' })
+      fireEvent.change(count, { target: { value } })
+      await user.click(screen.getByRole('button', { name: 'Save' }))
+      expect(
+        await screen.findByText('Enter a number greater than 0.')
+      ).toBeVisible()
+      expect(count).toHaveValue(Number(value))
+      expect(close).not.toHaveBeenCalled()
+      expect(transport.invoke).not.toHaveBeenCalledWith(
+        Commands.UpdateSettings,
+        expect.anything()
+      )
+    }
+  )
+  it('restores a custom history count across policy and persistence toggles', async () => {
+    vi.mocked(transport.invoke).mockImplementation(async (channel) =>
+      channel === Queries.GetSettings
+        ? { engine: { ...SETTINGS_FIXTURE.engine, sqlite3HistoryLimit: 731 } }
+        : { saved: true }
+    )
+    render(<AdvancedDialog open onClose={vi.fn()} labelKey="" descKey="" />)
+    const count = await screen.findByRole('spinbutton', {
+      name: 'Records to keep',
+    })
+    expect(count).toHaveValue(731)
+    const user = userEvent.setup()
+    const mode = screen.getByRole('combobox', {
+      name: 'Completed recovery records',
+    })
+    await user.click(mode)
+    await user.click(
+      await screen.findByRole('option', { name: 'Do not retain' })
+    )
+    expect(
+      screen.queryByRole('spinbutton', { name: 'Records to keep' })
+    ).toBeNull()
+    await user.click(mode)
+    await user.click(
+      await screen.findByRole('option', { name: 'Latest records…' })
+    )
+    expect(
+      screen.getByRole('spinbutton', { name: 'Records to keep' })
+    ).toHaveValue(731)
+    await user.click(screen.getByRole('switch', { name: 'Save recovery data' }))
+    expect(
+      screen.getByRole('spinbutton', { name: 'Records to keep' })
+    ).toBeDisabled()
+    await user.click(screen.getByRole('switch', { name: 'Save recovery data' }))
+    expect(
+      screen.getByRole('spinbutton', { name: 'Records to keep' })
+    ).toHaveValue(731)
+  })
+  it.each([
+    ['All records', -1],
+    ['Do not retain', 0],
+  ] as const)('saves the %s retention policy', async (label, limit) => {
+    vi.mocked(transport.invoke).mockImplementation(async (channel) =>
+      channel === Queries.GetSettings
+        ? { engine: { ...SETTINGS_FIXTURE.engine, sqlite3HistoryLimit: 731 } }
+        : { saved: true }
+    )
+    render(<AdvancedDialog open onClose={vi.fn()} labelKey="" descKey="" />)
+    await screen.findByDisplayValue('16800')
+    const user = userEvent.setup()
+    await user.click(
+      screen.getByRole('combobox', { name: 'Completed recovery records' })
+    )
+    await user.click(await screen.findByRole('option', { name: label }))
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(transport.invoke).toHaveBeenCalledWith(Commands.UpdateSettings, {
+      engine: { sqlite3HistoryLimit: limit },
+    })
+  })
+  it('validates the progress save interval moved from Downloads', async () => {
+    render(<AdvancedDialog open onClose={vi.fn()} labelKey="" descKey="" />)
+    await screen.findByDisplayValue('16800')
+    const input = screen.getByRole('spinbutton', {
+      name: 'Progress save interval (s)',
+    })
+    fireEvent.change(input, { target: { value: '3601' } })
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Save' }))
+    expect(
+      await screen.findByText('Enter a whole number from 10 to 3600.')
+    ).toBeVisible()
   })
 })

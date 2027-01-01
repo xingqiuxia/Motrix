@@ -1,5 +1,6 @@
 import { Events } from '@shared/protocol/events'
 import type { GlobalStats } from '@shared/types/stats'
+import { createMockAria2Rpc } from '@test-utils/core-mocks'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EventBus } from '../../events/event-bus'
 import type { Aria2RpcClient } from './aria2-rpc-client'
@@ -7,17 +8,16 @@ import {
   PollingScheduler,
   type PollingTaskUpdateSource,
 } from './polling-scheduler'
-import type { Aria2RawGlobalStat, Aria2RawStatus } from './types'
+import { TASK_STATUS_FIELDS } from './task-status-fields'
+import type {
+  Aria2RawGlobalStat,
+  Aria2RawStatus,
+  Aria2TaskStatus,
+} from './types'
 
 // ─── Mock RpcClient ─────────────────────────────────────────
 
-function createMockRpc(): Aria2RpcClient {
-  return {
-    getGlobalStat: vi.fn(),
-    tellStatus: vi.fn(),
-    multicall: vi.fn(),
-  } as unknown as Aria2RpcClient
-}
+const createMockRpc = (): Aria2RpcClient => createMockAria2Rpc()
 
 // ─── Fixtures (raw aria2 responses) ─────────────────────────
 
@@ -88,7 +88,7 @@ describe('PollingScheduler', () => {
   let eventBus: EventBus
   let onStats: ((stats: GlobalStats) => void) & ReturnType<typeof vi.fn>
   let onTasksUpdate: ((
-    tasks: Aria2RawStatus[],
+    tasks: Aria2TaskStatus[],
     source: PollingTaskUpdateSource
   ) => void) &
     ReturnType<typeof vi.fn>
@@ -101,7 +101,7 @@ describe('PollingScheduler', () => {
     onStats = vi.fn() as ((stats: GlobalStats) => void) &
       ReturnType<typeof vi.fn>
     onTasksUpdate = vi.fn() as ((
-      tasks: Aria2RawStatus[],
+      tasks: Aria2TaskStatus[],
       source: PollingTaskUpdateSource
     ) => void) &
       ReturnType<typeof vi.fn>
@@ -112,6 +112,67 @@ describe('PollingScheduler', () => {
     scheduler.stop()
     vi.useRealTimers()
     vi.restoreAllMocks()
+  })
+
+  it('keeps steady list polls compact while refreshing metadata after an option edit', async () => {
+    const { files: _files, ...summary } = ACTIVE_TASKS[0]
+    vi.mocked(rpc.getFiles).mockResolvedValue([
+      {
+        index: '1',
+        path: '/tmp/file',
+        length: '100',
+        completedLength: '50',
+        selected: 'true',
+        uris: [],
+      },
+    ])
+    vi.mocked(rpc.multicall).mockResolvedValue([ACTIVE_STAT, [summary], []])
+    scheduler.start()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(rpc.getFiles).toHaveBeenCalledTimes(1)
+    const latest = onTasksUpdate.mock.calls.at(-1)?.[0][0]
+    expect(latest).not.toHaveProperty('files')
+    expect(latest).toMatchObject({
+      fileMetadata: { fileCount: 1, selectedFiles: [0] },
+    })
+    // Exercise the scheduler's actual RPC request rather than just its constant.
+    for (const calls of vi.mocked(rpc.multicall).mock.calls) {
+      const keys = calls[0][1].params[0] as string[]
+      expect(keys).not.toContain('files')
+      expect(keys).not.toContain('bitfield')
+    }
+    vi.mocked(rpc.getFiles).mockResolvedValue([
+      {
+        index: '1',
+        path: '/tmp/file',
+        length: '100',
+        completedLength: '50',
+        selected: 'false',
+        uris: [],
+      },
+    ])
+    vi.mocked(rpc.onTaskMetadataChanged).mock.calls[0][0]('gid1')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(rpc.getFiles).toHaveBeenCalledTimes(2)
+    expect(onTasksUpdate.mock.calls.at(-1)?.[0][0]).toMatchObject({
+      fileMetadata: { selectedFiles: [] },
+    })
+  })
+
+  it('ignores a list response captured before reconnect instead of repopulating old metadata', async () => {
+    let resolveOld!: (value: unknown[]) => void
+    vi.mocked(rpc.multicall).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveOld = resolve
+        })
+    )
+    scheduler.start()
+    vi.mocked(rpc.onTaskMetadataChanged).mock.calls[0][0]()
+    resolveOld([ACTIVE_STAT, ACTIVE_TASKS, []])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(onTasksUpdate).not.toHaveBeenCalled()
+    expect(rpc.getFiles).not.toHaveBeenCalled()
   })
 
   describe('start / stop', () => {
@@ -183,7 +244,9 @@ describe('PollingScheduler', () => {
       expect(scheduler.getMode()).toBe('active')
       expect(emitted).toEqual([true])
 
-      await vi.advanceTimersByTimeAsync(1_000)
+      await vi.advanceTimersByTimeAsync(499)
+      expect(rpc.multicall).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1)
       expect(rpc.multicall).toHaveBeenCalledTimes(2)
     })
 
@@ -207,8 +270,8 @@ describe('PollingScheduler', () => {
       // Should switch to active mode and emit event
       expect(emitted).toEqual([true])
 
-      // Active mode polls at 1s
-      await vi.advanceTimersByTimeAsync(1_000)
+      // Active mode polls at 500ms
+      await vi.advanceTimersByTimeAsync(500)
       expect(rpc.multicall).toHaveBeenCalledTimes(3)
       expect(onTasksUpdate).toHaveBeenCalled()
     })
@@ -227,7 +290,7 @@ describe('PollingScheduler', () => {
       scheduler.handleNotification('aria2.onDownloadStart', {
         gid: 'gid1',
       })
-      await vi.advanceTimersByTimeAsync(1_000)
+      await vi.advanceTimersByTimeAsync(500)
 
       const emitted: boolean[] = []
       eventBus.on(Events.EngineActiveChanged, (active) => {
@@ -258,7 +321,7 @@ describe('PollingScheduler', () => {
       scheduler.handleNotification('aria2.onDownloadStart', {
         gid: 'gid1',
       })
-      await vi.advanceTimersByTimeAsync(1_000)
+      await vi.advanceTimersByTimeAsync(500)
 
       const emitted: boolean[] = []
       eventBus.on(Events.EngineActiveChanged, (active) => {
@@ -270,8 +333,11 @@ describe('PollingScheduler', () => {
         gid: 'gid1',
       })
 
-      expect(rpc.tellStatus).toHaveBeenCalledWith('gid1')
-      expect(onTasksUpdate).toHaveBeenCalledWith([PAUSED_TASK], 'notification')
+      expect(rpc.tellStatus).toHaveBeenCalledWith('gid1', TASK_STATUS_FIELDS)
+      expect(onTasksUpdate).toHaveBeenCalledWith(
+        [expect.objectContaining({ gid: 'gid1', status: 'paused' })],
+        'notification'
+      )
       expect(emitted).toEqual([false])
     })
 
@@ -315,12 +381,12 @@ describe('PollingScheduler', () => {
         gid: 'gid1',
       })
 
-      await vi.advanceTimersByTimeAsync(1_000)
+      await vi.advanceTimersByTimeAsync(500)
 
       expect(rpc.multicall).toHaveBeenCalledTimes(3)
       expect(onStats).toHaveBeenCalledWith(ACTIVE_STATS_TRANSLATED)
       expect(onTasksUpdate).toHaveBeenCalledWith(
-        ACTIVE_TASKS,
+        [expect.objectContaining({ gid: 'gid1', status: 'active' })],
         'authoritative-poll'
       )
     })

@@ -1,14 +1,20 @@
 import type { ElectronApplication, Locator } from '@playwright/test'
-import { DownloadErrorCode } from '@shared/errors'
+import { DownloadErrorCode, ErrorCode } from '@shared/errors'
 import { Commands } from '@shared/protocol/commands'
+import {
+  makeProtocolFailure,
+  makeProtocolSuccess,
+} from '@shared/protocol/errors'
 import { Events } from '@shared/protocol/events'
 import { Queries } from '@shared/protocol/queries'
+import { resolveByteUnitSystem } from '@shared/schemas/byte-unit-system'
 import {
   type DownloadTask,
   TaskKind,
   TaskStatus,
   TaskType,
 } from '@shared/types/task'
+import { formatBytes } from '@shared/utils/format-bytes'
 import { makeMediaProgress } from '../src/test-utils/media-progress'
 import { makeDownloadTask } from '../src/test-utils/task'
 import {
@@ -114,13 +120,28 @@ test('media task progress follows segments, then the processing stage, until the
     kind: TaskKind.Hls,
     status: TaskStatus.Downloading,
     progress: 1,
-    totalBytes: 100,
+    totalBytes: 100_000,
     downloadedBytes: 100,
-    mediaProgress: makeMediaProgress(),
+    mediaProgress: makeMediaProgress({
+      download: {
+        progress: 0.001,
+        completedParts: 1,
+        totalParts: 1000,
+        totalBytes: 100_000,
+      },
+    }),
   })
   await publish(electronApp, [task])
   const row = mainWindow.locator('[data-task-id="media-progress"]')
-  await expect(row.getByText('Downloading 0.1%', { exact: true })).toBeVisible()
+  await expect(row.getByText('0.1%', { exact: true })).toBeVisible()
+  await expect(row.getByText('Downloading', { exact: true })).toHaveCount(1)
+  const unitSystem = resolveByteUnitSystem(
+    'system',
+    await mainWindow.evaluate(() => navigator.platform)
+  )
+  await expect(
+    row.getByText(formatBytes(100_000, { unitSystem }), { exact: true })
+  ).toBeVisible()
   await expect(row.getByRole('progressbar')).toHaveAttribute(
     'aria-valuenow',
     '0.1'
@@ -137,7 +158,7 @@ test('media task progress follows segments, then the processing stage, until the
     progress: 1,
     completedParts: 1000,
     totalParts: 1000,
-    totalBytes: null,
+    totalBytes: 100_000,
   }
   task.mediaProgress = makeMediaProgress({
     phase: 'muxing',
@@ -150,14 +171,14 @@ test('media task progress follows segments, then the processing stage, until the
   )
   task.mediaProgress = { ...task.mediaProgress, muxProgress: 0.42 }
   await publish(electronApp, [task])
-  await expect(row.getByText('Merging 42%', { exact: true })).toBeVisible()
+  await expect(row.getByText('Merging 42.0%', { exact: true })).toBeVisible()
   await row.dblclick()
   const inspector = mainWindow.getByRole('dialog', { name: 'Task Inspector' })
   await expect(
     inspector.getByText('Download progress', { exact: true })
   ).toBeVisible()
-  await expect(inspector.getByText('100%', { exact: true })).toBeVisible()
-  await expect(inspector.getByText('42%', { exact: true })).toBeVisible()
+  await expect(inspector.getByText('100.0%', { exact: true })).toBeVisible()
+  await expect(inspector.getByText('42.0%', { exact: true })).toBeVisible()
   await expect(
     inspector.getByText('1000 / 1000 segments', { exact: true })
   ).toBeVisible()
@@ -205,7 +226,9 @@ test('media task progress follows segments, then the processing stage, until the
   await expect(
     inspector.getByText('Completed', { exact: true }).first()
   ).toBeVisible()
-  await expect(inspector.getByText('2.00 MB', { exact: true })).toBeVisible()
+  await expect(
+    inspector.getByText(formatBytes(2_000_000, { unitSystem }), { exact: true })
+  ).toBeVisible()
 })
 
 test('media file list shows every segment through virtual scrolling and stays read-only', async ({
@@ -248,8 +271,8 @@ test('media file list shows every segment through virtual scrolling and stays re
   await inspector.getByRole('tab', { name: 'Files', exact: true }).click()
   const list = inspector.getByTestId('virtual-list-container')
   await expect(list.getByText('video/init.mp4', { exact: true })).toBeVisible()
-  await expect(list.getByText('100%', { exact: true })).toBeVisible()
-  await expect(list.getByText('50%', { exact: true })).toBeVisible()
+  await expect(list.getByText('100.0%', { exact: true })).toBeVisible()
+  await expect(list.getByText('50.0%', { exact: true })).toBeVisible()
   expect(await list.getByRole('checkbox').count()).toBeLessThan(50)
   await expect(list.getByRole('checkbox').first()).toHaveAttribute(
     'aria-disabled',
@@ -279,6 +302,134 @@ test('media file list shows every segment through virtual scrolling and stays re
   })
 })
 
+test('download progress advances between rounded percentage labels', async ({
+  electronApp,
+  mainWindow,
+}, testInfo) => {
+  await waitForEngineReady(mainWindow)
+  await mainWindow.getByRole('link', { name: 'Downloads', exact: true }).click()
+  await expect(mainWindow.getByTestId('downloads-loading')).toHaveCount(0)
+  const task = makeDownloadTask({
+    id: 'fractional-progress',
+    name: 'Fractional progress.bin',
+    status: TaskStatus.Downloading,
+    progress: 0.350625,
+  })
+  await publish(electronApp, [task])
+  const row = mainWindow.locator('[data-task-id="fractional-progress"]')
+  const bar = row.getByRole('progressbar')
+  await expect(row.getByText('35.1%', { exact: true })).toBeVisible()
+  await expect(bar).toHaveAttribute('aria-valuenow', '35.0625')
+  const width = () =>
+    bar.evaluate(
+      (element) =>
+        element.firstElementChild?.firstElementChild?.getBoundingClientRect()
+          .width ?? 0
+    )
+  await expect.poll(width).toBeGreaterThan(0)
+  // Wait for the existing transition before comparing the next fractional update.
+  await bar.evaluate(async (element) => {
+    await Promise.all(
+      element
+        .getAnimations({ subtree: true })
+        .map((animation) => animation.finished)
+    )
+  })
+  const before = await width()
+  await publish(electronApp, [{ ...task, progress: 0.3514 }])
+  await expect(bar).toHaveAttribute('aria-valuenow', '35.14')
+  await expect(row.getByText('35.1%', { exact: true })).toBeVisible()
+  await expect.poll(width).toBeGreaterThan(before)
+  await mainWindow.screenshot({
+    path: testInfo.outputPath('fractional-progress.png'),
+  })
+})
+
+test('pause stays disabled across controls until a delayed BT request settles', async ({
+  electronApp,
+  mainWindow,
+}, testInfo) => {
+  await waitForEngineReady(mainWindow)
+  await electronApp.evaluate(({ ipcMain }, channel) => {
+    const probe = {
+      calls: [] as string[][],
+      resolve: null as null | ((value: unknown) => void),
+    }
+    Object.assign(globalThis, { pauseProbe: probe })
+    ipcMain.removeHandler(channel)
+    ipcMain.handle(channel, (_event, ids: string[]) => {
+      probe.calls.push(ids)
+      return new Promise((resolve) => {
+        probe.resolve = resolve
+      })
+    })
+  }, Commands.PauseTasks)
+  const task = makeDownloadTask({
+    id: 'pause-pending',
+    name: 'Slow pause.torrent',
+    type: TaskType.Bt,
+    status: TaskStatus.Downloading,
+    progress: 0.5,
+  })
+  await mainWindow.getByRole('link', { name: 'Downloads', exact: true }).click()
+  await expect(mainWindow.getByTestId('downloads-loading')).toHaveCount(0)
+  await publish(electronApp, [task])
+  const row = mainWindow.locator('[data-task-id="pause-pending"]')
+  await row.dblclick()
+  const drawer = mainWindow.getByRole('dialog', { name: 'Task Inspector' })
+  const pause = drawer.getByRole('button', { name: /^(Pause|Pausing…)$/ })
+  await pause.click()
+  await expect(pause).toBeDisabled()
+  await expect(pause).toHaveText('Pausing…')
+  await pause.evaluate((button: HTMLButtonElement) => button.click())
+  await row.click({ button: 'right' })
+  await expect(
+    mainWindow.getByRole('menuitem', { name: 'Pausing…', exact: true })
+  ).toBeDisabled()
+  await mainWindow.keyboard.press('Escape')
+  const calls = () =>
+    electronApp.evaluate(
+      () =>
+        (globalThis as unknown as { pauseProbe: { calls: string[][] } })
+          .pauseProbe.calls
+    )
+  expect(await calls()).toEqual([['pause-pending']])
+  await mainWindow.screenshot({
+    path: testInfo.outputPath('bt-pause-pending.png'),
+  })
+  await electronApp.evaluate(
+    (_electron, response) => {
+      ;(
+        globalThis as unknown as {
+          pauseProbe: { resolve: (value: unknown) => void }
+        }
+      ).pauseProbe.resolve(response)
+    },
+    makeProtocolSuccess({
+      succeeded: [],
+      failed: [{ taskId: task.id, reason: 'test pause failure' }],
+    })
+  )
+  await expect(pause).toBeEnabled()
+  await pause.click()
+  await expect(pause).toBeDisabled()
+  await expect.poll(calls).toEqual([['pause-pending'], ['pause-pending']])
+  await publish(electronApp, [{ ...task, status: TaskStatus.Paused }])
+  await electronApp.evaluate(
+    (_electron, response) => {
+      ;(
+        globalThis as unknown as {
+          pauseProbe: { resolve: (value: unknown) => void }
+        }
+      ).pauseProbe.resolve(response)
+    },
+    makeProtocolSuccess({ succeeded: [task.id], failed: [] })
+  )
+  await expect(
+    drawer.getByRole('button', { name: 'Resume', exact: true })
+  ).toBeEnabled()
+})
+
 test('default columns keep the download speed fully visible at minimum window size', async ({
   electronApp,
   mainWindow,
@@ -297,8 +448,8 @@ test('default columns keep the download speed fully visible at minimum window si
     }),
   ])
   const list = mainWindow.getByTestId('virtual-list-container')
-  const header = list.getByRole('columnheader').nth(4)
-  const speed = list.locator('[data-task-id]').getByRole('gridcell').nth(4)
+  const header = list.getByRole('columnheader', { name: /Download speed/ })
+  const speed = list.getByRole('gridcell', { name: '999.9 MB/s', exact: true })
   await expect(speed).toHaveText('999.9 MB/s')
   await header.getByRole('button').click()
   await expect(header).toHaveAttribute('aria-sort', 'descending')
@@ -317,9 +468,11 @@ test('default columns keep the download speed fully visible at minimum window si
           const text = range.getBoundingClientRect()
           return (
             rect.left >= bounds.left &&
-            rect.right <= bounds.right - 8 &&
+            rect.right <= bounds.right &&
             text.left >= rect.left + 8 &&
-            text.right <= rect.right - 8 &&
+            // Cell padding also keeps the text clear of the scrollbar when
+            // the speed column ends at the viewport edge.
+            text.right <= Math.min(rect.right, bounds.right) - 8 &&
             viewport.scrollLeft === 0
           )
         })
@@ -556,7 +709,12 @@ test('remembers a manual sort across app restarts and clears it when restoring t
       target.y + target.height / 2
     )
     await page.mouse.up()
-    await expect(list.getByRole('columnheader').first()).toContainText('Size')
+    await expect(
+      list
+        .getByRole('columnheader')
+        .filter({ has: page.locator('button[draggable="true"]') })
+        .first()
+    ).toContainText('Size')
     const nameResize = list.getByRole('separator', {
       name: 'Resize Name column',
     })
@@ -576,7 +734,12 @@ test('remembers a manual sort across app restarts and clears it when restoring t
 
     app = await launchMotrix({ userDataDir, rpcPort })
     list = await openDownloads()
-    await expect(list.getByRole('columnheader').first()).toContainText('Size')
+    await expect(
+      list
+        .getByRole('columnheader')
+        .filter({ has: list.page().locator('button[draggable="true"]') })
+        .first()
+    ).toContainText('Size')
     await expect(
       list.getByRole('separator', { name: 'Resize Name column' })
     ).toHaveAttribute('aria-valuenow', '216')
@@ -707,7 +870,7 @@ for (const { count, width, height, zoom } of [
       name: new RegExp(`Active tail ${count - 1}\\.bin`),
     })
     await expectUsable(tail)
-    await expect(tail).toContainText('99%')
+    await expect(tail).toContainText('99.5%')
     await tail.click({ position: { x: 120, y: 18 } })
     const listBox = await list.boundingBox()
     await mainWindow
@@ -743,12 +906,12 @@ for (const { count, width, height, zoom } of [
       .click()
     await mainWindow.getByRole('menuitem', { name: /^All/ }).click()
     await expectUsable(tail)
+    // Finish closing the title menu before simulating a manual list scroll.
+    await expect(mainWindow.getByRole('menu')).toHaveCount(0)
 
     // A manually scrolled-away focused row stays mounted for ARIA without
     // forcing the user's viewport back to it.
     if (count === 200) {
-      // Finish closing the title menu before simulating a manual list scroll.
-      await expect(mainWindow.getByRole('menu')).toHaveCount(0)
       await list.evaluate((element) => {
         element.scrollTop = 0
       })
@@ -772,6 +935,10 @@ for (const { count, width, height, zoom } of [
       name: 'New active tail.bin',
     })
     await publish(electronApp, [...tasks, added])
+    // Sending the event does not wait for the renderer's updated list height.
+    await expect(
+      mainWindow.getByText(`${count + 1}/${count + 1}`, { exact: true })
+    ).toBeVisible()
     await list.evaluate((element) => {
       element.scrollTop = element.scrollHeight
     })
@@ -905,7 +1072,7 @@ test('opens details by double click and keeps selection separate from inspector 
   const rows = grid.locator('[data-task-id]')
   const selected = grid.locator('[data-task-id][aria-selected="true"]')
   const drawer = mainWindow.getByRole('dialog', { name: 'Task Inspector' })
-  const more = mainWindow.getByRole('button', { name: 'More' })
+  const more = mainWindow.getByRole('button', { name: 'More', exact: true })
   const content = mainWindow.getByTestId('task-inspector-drawer-content')
   await expect(rows).toHaveCount(2)
   await expect(more).toBeEnabled()
@@ -1101,10 +1268,17 @@ test('marquee selection survives row feedback, data updates and blank-space drag
         elements.map((element) => element.getAttribute('data-task-id'))
       )
   const beforeScrollbar = await selectionAtTop()
-  const thumb = grid.locator(
-    '[data-slot="scroll-area-scrollbar"][data-orientation="vertical"] [data-slot="scroll-area-thumb"]'
+  const scrollbar = grid.locator(
+    '[data-slot="scroll-area-scrollbar"][data-orientation="vertical"]'
   )
+  const thumb = scrollbar.locator('[data-slot="scroll-area-thumb"]')
   await thumb.hover()
+  const headerBox = (await viewport.getByRole('row').first().boundingBox())!
+  const scrollbarBox = (await scrollbar.boundingBox())!
+  expect(scrollbarBox.y).toBeCloseTo(headerBox.y + headerBox.height, 0)
+  await grid.screenshot({
+    path: testInfo.outputPath('scrollbar-below-header.png'),
+  })
   const thumbBox = (await thumb.boundingBox())!
   await mainWindow.mouse.move(
     thumbBox.x + thumbBox.width / 2,
@@ -1334,6 +1508,10 @@ test('native list controls preserve selection through context menus, column chan
 
   await grid.getByRole('button', { name: 'Name', exact: true }).focus()
   await mainWindow.keyboard.press('Shift+Tab')
+  await expect(
+    grid.getByRole('checkbox', { name: 'Select All Tasks' })
+  ).toBeFocused()
+  await mainWindow.keyboard.press('Shift+Tab')
   await expect(grid).toBeFocused()
   await expect(grid).toHaveAttribute('data-keyboard-focus', 'true')
   expect(
@@ -1530,7 +1708,7 @@ test('compact search filters the table and explains active query and type filter
   await expect(input).toBeFocused()
   await expect(root).toHaveAttribute('data-filter-active', 'false')
   const filter = mainWindow.getByRole('button', { name: /^Filters/ })
-  await expect(filter.locator('svg')).toHaveClass(/lucide-list-filter/)
+  await expect(filter.locator('svg')).toHaveAttribute('data-icon', 'filter')
   await input.fill('alpha')
   await expect(mainWindow.locator('[data-task-id]')).toHaveCount(2)
   await expect(root).toHaveAttribute('data-filter-active', 'true')
@@ -1586,7 +1764,12 @@ test('compact search filters the table and explains active query and type filter
   await mainWindow.keyboard.press('Escape')
 
   await updateTaskInspectorAppearance(mainWindow, 'dark', 'zh-CN')
+  await expect(
+    mainWindow.getByRole('heading', { name: '全部下载', exact: true })
+  ).toBeVisible()
+  await expect(mainWindow.getByTestId('downloads-loading')).toHaveCount(0)
   await publish(electronApp, tasks)
+  await expect(mainWindow.locator('[data-task-id]')).toHaveCount(3)
   await mainWindow
     .getByRole('button', { name: '搜索下载任务', exact: true })
     .click()
@@ -1727,10 +1910,13 @@ for (const compact of [false, true]) {
     await expect(title).toHaveCSS('font-size', compact ? '14px' : '24px')
     await expect
       .poll(
-        async () => (await mainWindow.locator('header').boundingBox())!.height
+        async () =>
+          (await mainWindow
+            .locator('[data-slot="panel-shell-header"]:visible')
+            .boundingBox())!.height
       )
       .toBe(compact ? 38 : 80)
-    for (const button of await toolbar.getByRole('button').all()) {
+    for (const button of await group.getByRole('button').all()) {
       await expect
         .poll(() =>
           button.evaluate((element) => {
@@ -1854,28 +2040,32 @@ test('context actions open files, select download files, reorder the queue and c
     files: Queries.GetTaskFiles,
     select: Commands.SetSelectedFiles,
   }
-  await electronApp.evaluate(({ ipcMain }, channels) => {
-    const calls: Array<{ channel: string; payload: unknown }> = []
-    Object.assign(globalThis, { menuActionCalls: calls })
-    for (const channel of Object.values(channels)) {
-      ipcMain.removeHandler(channel)
-      ipcMain.handle(channel, (_event, payload) => {
-        calls.push({ channel, payload })
-        if (channel === channels.files)
-          return [0, 1, 2].map((index) => ({
-            index,
-            path: `File ${index}.bin`,
-            size: 1000,
-            selected: index === 0,
-            completedBytes: 0,
-            uris: [],
-          }))
-        if (channel === channels.move)
-          return { moved: payload.taskIds, unchanged: [], failed: [] }
-        return undefined
-      })
-    }
-  }, channels)
+  await electronApp.evaluate(
+    ({ ipcMain }, { channels, openResult }) => {
+      const calls: Array<{ channel: string; payload: unknown }> = []
+      Object.assign(globalThis, { menuActionCalls: calls })
+      for (const channel of Object.values(channels)) {
+        ipcMain.removeHandler(channel)
+        ipcMain.handle(channel, (_event, payload) => {
+          calls.push({ channel, payload })
+          if (channel === channels.open) return openResult
+          if (channel === channels.files)
+            return [0, 1, 2].map((index) => ({
+              index,
+              path: `File ${index}.bin`,
+              size: 1000,
+              selected: index === 0,
+              completedBytes: 0,
+              uris: [],
+            }))
+          if (channel === channels.move)
+            return { moved: payload.taskIds, unchanged: [], failed: [] }
+          return undefined
+        })
+      }
+    },
+    { channels, openResult: makeProtocolSuccess(null) }
+  )
   const getCalls = () =>
     electronApp.evaluate(
       () =>
@@ -1937,13 +2127,11 @@ test('context actions open files, select download files, reorder the queue and c
   await row('menu-bt').click({ button: 'right' })
   await mainWindow
     .getByRole('menuitem', { name: 'Download order', exact: true })
-    .hover()
+    .focus()
+  await mainWindow.keyboard.press('ArrowRight')
   await expect(
     mainWindow.getByRole('menuitem', { name: 'Move to Front', exact: true })
   ).toBeVisible()
-  await mainWindow.screenshot({
-    path: testInfo.outputPath('queue-submenu.png'),
-  })
   await mainWindow
     .getByRole('menuitem', { name: 'Move to Front', exact: true })
     .click()
@@ -2009,14 +2197,18 @@ test('inspector opens a completed file in a compact window', async ({
   await setTaskInspectorContentSize(electronApp, mainWindow, 1280, 900)
   await mainWindow.getByRole('link', { name: 'Downloads', exact: true }).click()
   await expect(mainWindow.getByTestId('downloads-loading')).toHaveCount(0)
-  await electronApp.evaluate(({ ipcMain }, channel) => {
-    const calls: unknown[] = []
-    Object.assign(globalThis, { inspectorOpenFileCalls: calls })
-    ipcMain.removeHandler(channel)
-    ipcMain.handle(channel, (_event, payload) => {
-      calls.push(payload)
-    })
-  }, Commands.OpenTaskFile)
+  await electronApp.evaluate(
+    ({ ipcMain }, { channel, result }) => {
+      const calls: unknown[] = []
+      Object.assign(globalThis, { inspectorOpenFileCalls: calls })
+      ipcMain.removeHandler(channel)
+      ipcMain.handle(channel, (_event, payload) => {
+        calls.push(payload)
+        return result
+      })
+    },
+    { channel: Commands.OpenTaskFile, result: makeProtocolSuccess(null) }
+  )
   await publish(electronApp, [
     makeDownloadTask({
       id: 'inspector-completed',
@@ -2057,6 +2249,168 @@ test('inspector opens a completed file in a compact window', async ({
   await inspector.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(inspector).toHaveCount(0)
 })
+
+for (const surface of ['inspector', 'context menu'] as const) {
+  test(`Open file explains an unavailable default app from the ${surface}`, async ({
+    electronApp,
+    mainWindow,
+  }, testInfo) => {
+    await waitForEngineReady(mainWindow)
+    await setTaskInspectorContentSize(electronApp, mainWindow, 1280, 900)
+    await mainWindow
+      .getByRole('link', { name: 'Downloads', exact: true })
+      .click()
+    await expect(mainWindow.getByTestId('downloads-loading')).toHaveCount(0)
+    await electronApp.evaluate(
+      ({ ipcMain }, { channel, failure, success }) => {
+        let failed = false
+        ipcMain.removeHandler(channel)
+        ipcMain.handle(channel, () => {
+          if (failed) return success
+          failed = true
+          return failure
+        })
+      },
+      {
+        channel: Commands.OpenTaskFile,
+        failure: makeProtocolFailure({
+          code: ErrorCode.TaskOpenAppFailed,
+          message: 'No application available',
+        }),
+        success: makeProtocolSuccess(null),
+      }
+    )
+    await publish(electronApp, [
+      makeDownloadTask({
+        id: 'open-file-app-failure',
+        name: 'Completed.bin',
+        status: TaskStatus.Completed,
+        fileCount: 1,
+        finalPath: '/downloads/Completed.bin',
+        diskPath: '/downloads/Completed.bin',
+      }),
+    ])
+    const row = mainWindow.locator('[data-task-id="open-file-app-failure"]')
+    if (surface === 'inspector') {
+      await row.dblclick()
+      await mainWindow
+        .getByRole('button', { name: 'Open file', exact: true })
+        .click()
+    } else {
+      await row.click({ button: 'right' })
+      await mainWindow
+        .getByRole('menuitem', { name: 'Open file', exact: true })
+        .click()
+    }
+    await expect(
+      mainWindow.getByText('Could not open file', { exact: true })
+    ).toBeVisible()
+    await expect(
+      mainWindow.getByText(
+        'The system could not open this file. Check that its default app is still installed, or use Open folder to choose another app.',
+        { exact: true }
+      )
+    ).toBeVisible()
+    await expect(
+      mainWindow.getByText(
+        /Error invoking remote method|No application available|AppError/
+      )
+    ).toHaveCount(0)
+    await expect
+      .poll(() =>
+        mainWindow
+          .getByText('Could not open file', { exact: true })
+          .evaluate(
+            (title) =>
+              getComputedStyle(title.parentElement!.parentElement!).opacity
+          )
+      )
+      .toBe('1')
+    await mainWindow.screenshot({
+      path: testInfo.outputPath('open-file-app-failure.png'),
+      animations: 'disabled',
+    })
+    if (surface === 'inspector') {
+      await expect(
+        mainWindow.getByRole('button', { name: 'Open file', exact: true })
+      ).toBeEnabled()
+      await mainWindow
+        .getByRole('button', { name: 'Open file', exact: true })
+        .click()
+    } else {
+      await row.click({ button: 'right' })
+      await mainWindow
+        .getByRole('menuitem', { name: 'Open file', exact: true })
+        .click()
+      await expect(mainWindow.getByRole('menu')).toHaveCount(0)
+    }
+  })
+}
+
+for (const surface of ['context menu', 'More menu'] as const) {
+  test(`Re-download is available from the ${surface} and opens confirmation`, async ({
+    electronApp,
+    mainWindow,
+  }, testInfo) => {
+    await waitForEngineReady(mainWindow)
+    await setTaskInspectorContentSize(electronApp, mainWindow, 1280, 900)
+    await mainWindow
+      .getByRole('link', { name: 'Downloads', exact: true })
+      .click()
+    await expect(mainWindow.getByTestId('downloads-loading')).toHaveCount(0)
+    await electronApp.evaluate(({ ipcMain }, channel) => {
+      ipcMain.removeHandler(channel)
+      ipcMain.handle(channel, () => ({ exists: true }))
+    }, Queries.CheckTaskFileExists)
+    await publish(electronApp, [
+      makeDownloadTask({
+        id: 'redownload-menu',
+        name: 'Completed.bin',
+        status: TaskStatus.Completed,
+        fileCount: 1,
+        uris: ['https://example.test/Completed.bin'],
+        saveDir: '/downloads',
+        finalName: 'Completed.bin',
+        finalPath: '/downloads/Completed.bin',
+        diskPath: '/downloads/Completed.bin',
+      }),
+    ])
+    const row = mainWindow.locator('[data-task-id="redownload-menu"]')
+    if (surface === 'context menu') await row.click({ button: 'right' })
+    else {
+      await row.click()
+      await mainWindow
+        .getByRole('button', { name: 'More', exact: true })
+        .click()
+    }
+    const action = mainWindow.getByRole('menuitem', {
+      name: 'Re-download',
+      exact: true,
+    })
+    await expect(action).toBeVisible()
+    await expect(action).toBeEnabled()
+    await mainWindow.screenshot({
+      path: testInfo.outputPath('redownload-menu.png'),
+      animations: 'disabled',
+    })
+    await action.click()
+    const dialog = mainWindow.getByRole('alertdialog', {
+      name: 'File Already Exists',
+    })
+    await expect(dialog).toBeVisible()
+    await expect(dialog).toContainText('Completed.bin')
+    await expect(
+      dialog.getByRole('button', { name: 'Re-download', exact: true })
+    ).toBeEnabled()
+    await mainWindow.screenshot({
+      path: testInfo.outputPath('redownload-confirmation.png'),
+      animations: 'disabled',
+    })
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(row).toBeVisible()
+  })
+}
 
 for (const [locale, downloads, createdColumn] of [
   ['en-US', 'Downloads', 'Date created'],
@@ -2171,9 +2525,9 @@ for (const [locale, downloads, createdColumn] of [
     const createdHeader = list
       .getByRole('columnheader')
       .filter({ hasText: createdColumn })
-    // First click exposes the default descending state; the next reverses it.
+    await expect(createdHeader).toHaveAttribute('aria-sort', 'descending')
     await createdHeader.getByRole('button').click()
-    await createdHeader.getByRole('button').click()
+    await expect(createdHeader).toHaveAttribute('aria-sort', 'ascending')
     await expect(list.locator('[data-task-id]')).toHaveText([
       /History.bin/,
       /Yesterday.bin/,

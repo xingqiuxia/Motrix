@@ -15,22 +15,18 @@ import {
   useReducedMotion,
   useSystemReducedMotion,
 } from '@renderer/lib/reduced-motion'
-import { transport } from '@renderer/lib/transport'
-import { Commands } from '@shared/protocol/commands'
-import { useRef, useState } from 'react'
+import { saveSettings } from '@renderer/lib/settings-save'
+import { lazy, Suspense, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { DownloadsTab } from './filter'
 
-type CubicGlassMotionLabModule =
-  typeof import('@renderer/components/desktop-kit/cubic-glass/cubic-glass-motion-lab')
-
-const cubicGlassMotionLabModule: CubicGlassMotionLabModule | null = import.meta
-  .env.DEV
-  ? await import(
-      '@renderer/components/desktop-kit/cubic-glass/cubic-glass-motion-lab'
+const CubicGlassMotionLab = import.meta.env.DEV
+  ? lazy(() =>
+      import(
+        '@renderer/components/desktop-kit/cubic-glass/cubic-glass-motion-lab'
+      ).then(({ CubicGlassMotionLab }) => ({ default: CubicGlassMotionLab }))
     )
   : null
-const CubicGlassMotionLab = cubicGlassMotionLabModule?.CubicGlassMotionLab
 
 export interface EmptyTasksProps {
   filter: DownloadsTab
@@ -65,7 +61,7 @@ export function EmptyTasks({
     setSavingMotion(true)
     setMotionSaveError(false)
     try {
-      await transport.invoke(Commands.UpdateSettings, {
+      await saveSettings({
         app: { reduceMotion: !enabled },
       })
     } catch {
@@ -93,14 +89,16 @@ export function EmptyTasks({
           </EmptyDescription>
         </EmptyHeader>
         {CubicGlassMotionLab && (
-          <CubicGlassMotionLab
-            effects={glassEffects}
-            onEffectsChange={setPreviewEffects}
-            onEnabledChange={setMotionEnabled}
-            saving={savingMotion}
-            saveError={motionSaveError}
-            systemReducedMotion={systemReducedMotion}
-          />
+          <Suspense fallback={null}>
+            <CubicGlassMotionLab
+              effects={glassEffects}
+              onEffectsChange={setPreviewEffects}
+              onEnabledChange={setMotionEnabled}
+              saving={savingMotion}
+              saveError={motionSaveError}
+              systemReducedMotion={systemReducedMotion}
+            />
+          </Suspense>
         )}
       </Empty>
     )
@@ -115,7 +113,7 @@ export function EmptyTasks({
         </EmptyHeader>
         <EmptyContent>
           <Button size="sm" variant="ghost" onClick={onClearSearch}>
-            {t('panel.downloads.empty.clearSearch')}
+            {t('common.clearSearch')}
           </Button>
         </EmptyContent>
       </Empty>

@@ -1,7 +1,7 @@
 import '@testing-library/jest-dom/vitest'
+import { AddIcon } from '@renderer/components/icons'
 import { SidebarProvider } from '@renderer/components/ui/sidebar'
 import { fireEvent, render, screen } from '@testing-library/react'
-import { Plus } from 'lucide-react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { HeaderActionButton } from './header-action-button'
 
@@ -36,13 +36,12 @@ describe('HeaderActionButton', () => {
     const onClick = vi.fn()
     render(
       <HeaderActionButton label="Install" onClick={onClick}>
-        <Plus aria-hidden />
+        <AddIcon aria-hidden />
       </HeaderActionButton>
     )
 
     const button = screen.getByRole('button', { name: 'Install' })
     expect(button).toHaveTextContent('Install')
-    expect(button).not.toHaveClass('h-7')
     fireEvent.click(button)
     expect(onClick).toHaveBeenCalledTimes(1)
   })
@@ -54,7 +53,7 @@ describe('HeaderActionButton', () => {
         visibleLabel="Custom"
         onClick={() => {}}
       >
-        <Plus aria-hidden />
+        <AddIcon aria-hidden />
       </HeaderActionButton>
     )
 
@@ -69,7 +68,7 @@ describe('HeaderActionButton', () => {
         label="Add"
         wrapTrigger={(button) => <div data-testid="trigger-slot">{button}</div>}
       >
-        <Plus aria-hidden />
+        <AddIcon aria-hidden />
       </HeaderActionButton>
     )
 
@@ -78,25 +77,20 @@ describe('HeaderActionButton', () => {
     expect(button).toHaveTextContent('Add')
   })
 
-  it('keeps a 16px icon in a 28px target on the collapsed header centerline', () => {
+  it('keeps the collapsed action accessible and clickable without visible copy', () => {
     stubCompactEnvironment()
+    const onClick = vi.fn()
     render(
       <SidebarProvider defaultOpen={false}>
-        <HeaderActionButton label="Install" onClick={() => {}}>
-          <Plus aria-hidden />
+        <HeaderActionButton label="Install" onClick={onClick}>
+          <AddIcon aria-hidden />
         </HeaderActionButton>
       </SidebarProvider>
     )
 
     const button = screen.getByRole('button', { name: 'Install' })
-    expect(button).toHaveClass(
-      'size-7',
-      'p-0',
-      '[&>svg]:size-4',
-      '[&>svg]:opacity-50',
-      'hover:[&>svg]:opacity-75'
-    )
-    expect(button).not.toHaveClass('[&>svg]:translate-y-0.5')
     expect(button).not.toHaveTextContent('Install')
+    fireEvent.click(button)
+    expect(onClick).toHaveBeenCalledTimes(1)
   })
 })

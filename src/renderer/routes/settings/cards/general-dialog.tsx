@@ -1,407 +1,306 @@
-import { DirectoryPicker } from '@renderer/components/desktop-kit/directory-picker'
+import { ArrowUpRightIcon } from '@renderer/components/icons'
+import { SettingsDialogShell } from '@renderer/components/settings-kit/settings-dialog-shell'
+import {
+  SettingsSelectField,
+  SettingsSwitchField,
+} from '@renderer/components/settings-kit/settings-fields'
 import { SettingsFormRow } from '@renderer/components/settings-kit/settings-form-row'
+import { SettingsSelectTrigger } from '@renderer/components/settings-kit/settings-select-trigger'
 import {
   useSettingsForm,
   useSettingsSubmit,
 } from '@renderer/components/settings-kit/use-settings-form'
-import { Button } from '@renderer/components/ui/button'
+import { FormControl, FormField, FormLabel } from '@renderer/components/ui/form'
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@renderer/components/ui/dialog'
-import {
-  Form,
-  FormControl,
-  FormDescription,
-  FormField,
-  FormItem,
-  FormLabel,
-  FormMessage,
-  useFormField,
-} from '@renderer/components/ui/form'
-import {
-  ScrollArea,
-  ScrollAreaContent,
-  ScrollAreaViewport,
-  ScrollBar,
-} from '@renderer/components/ui/scroll-area'
-import { Switch } from '@renderer/components/ui/switch'
-import {
-  DirectoryPreferencesSection,
-  DirectoryPreferencesStatus,
-} from '@renderer/features/directory-preferences/directory-preferences-section'
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectValue,
+} from '@renderer/components/ui/select'
+import { Separator } from '@renderer/components/ui/separator'
+import { DirectoryPreferencesStatus } from '@renderer/features/directory-preferences/directory-preferences-section'
 import { useDirectoryPreferencesDraft } from '@renderer/features/directory-preferences/use-directory-preferences-draft'
+import { usePortableMode } from '@renderer/hooks/use-portable-mode'
 import { pickDirty } from '@renderer/lib/form-utils'
 import { transport } from '@renderer/lib/transport'
+import { RunMode } from '@shared/constants'
+import { getLinuxAutostartUrl } from '@shared/external-urls'
 import { DEFAULT_APP_SETTINGS } from '@shared/schemas'
-import type { GeneralSettingsApp } from '@shared/schemas/general-settings'
-import { type ComponentProps, useRef, useState } from 'react'
+import { GeneralSettingsAppSchema } from '@shared/schemas/general-settings'
+import { useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { SettingsCardDialogProps } from './card-types'
 import { generalFormSchema } from './settings-form-schemas'
 
-type GeneralFields = GeneralSettingsApp
-
-// Source of truth: src/shared/schemas/app-settings.ts (DEFAULT_APP_SETTINGS).
-// Defaults are sourced from the schema; the renderer mirrors the subset of
-// fields it edits. Keep this Pick<> in sync if the schema fields change.
-const DEFAULTS: GeneralFields = {
-  launchAtStartup: DEFAULT_APP_SETTINGS.launchAtStartup,
-  showMainWindowAtLogin: DEFAULT_APP_SETTINGS.showMainWindowAtLogin,
-  defaultSaveDir: DEFAULT_APP_SETTINGS.defaultSaveDir,
-  notifyOnComplete: DEFAULT_APP_SETTINGS.notifyOnComplete,
-  notifyOnError: DEFAULT_APP_SETTINGS.notifyOnError,
-  autofillClipboardLinks: DEFAULT_APP_SETTINGS.autofillClipboardLinks,
-  warnBeforeQuit: DEFAULT_APP_SETTINGS.warnBeforeQuit,
-}
+const POPPER_END = { position: 'popper', align: 'end' } as const
 
 export function GeneralDialog({
   open,
   onClose,
   labelKey,
-  descKey,
 }: SettingsCardDialogProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const portable = usePortableMode()
   const isWeb = transport.platform === 'web'
-  const form = useSettingsForm<GeneralFields>(generalFormSchema, DEFAULTS)
+  const isMac = transport.platform === 'darwin'
+  const isLinux = transport.platform === 'linux'
+  const form = useSettingsForm(
+    generalFormSchema,
+    generalFormSchema.parse(DEFAULT_APP_SETTINGS)
+  )
+  const baseline = useRef(GeneralSettingsAppSchema.parse(DEFAULT_APP_SETTINGS))
   const directories = useDirectoryPreferencesDraft({
     getAppDraft: () => ({
-      values: form.getValues(),
+      values: { ...baseline.current, ...form.getValues() },
       dirty: pickDirty(form.getValues(), form.formState.dirtyFields) ?? {},
     }),
-    onAppRebase: (baseline, intent) => {
-      form.reset(baseline)
-      for (const key of Object.keys(intent) as (keyof GeneralFields)[]) {
-        const value = intent[key]
-        if (value !== undefined)
-          form.setValue(key, value, { shouldDirty: true })
-      }
+    onAppRebase: (authority, intent) => {
+      baseline.current = authority
+      form.reset(
+        generalFormSchema.parse({
+          ...authority,
+          runMode:
+            !isWeb && !isMac && authority.runMode === RunMode.HideTray
+              ? RunMode.Standard
+              : authority.runMode,
+        })
+      )
+      const edits = generalFormSchema.partial().parse(intent)
+      for (const [key, value] of Object.entries(edits))
+        form.setValue(key as keyof typeof edits, value as never, {
+          shouldDirty: true,
+        })
     },
   })
-  const contentRef = useRef<HTMLDivElement>(null)
-  const [defaultPicking, setDefaultPicking] = useState(false)
-  const [favoritePicking, setFavoritePicking] = useState(false)
-  const busy = directories.saving || defaultPicking || favoritePicking
-  const fieldsDisabled =
-    directories.saving || directories.loading || !directories.ready
-  const close = () => {
-    if (!busy) onClose()
-  }
-
+  const busy = form.formState.isSubmitting || directories.saving
+  const disabled = !directories.ready || directories.loading || busy
   const onSubmit = useSettingsSubmit(form, async () => {
-    if (busy || directories.loading || !directories.ready) return
-    contentRef.current?.focus({ preventScroll: true })
+    if (!directories.ready || directories.loading) return
     if (await directories.save()) onClose()
   })
 
-  return (
-    <Dialog
-      open={open}
-      onOpenChange={(v, details) => {
-        if (v) return
-        if (busy) details.cancel()
-        else close()
-      }}
-    >
-      <DialogContent
-        className="flex max-h-[85vh] flex-col gap-0 p-0 sm:max-w-[700px]"
-        initialFocus={false}
-      >
-        <DialogHeader className="shrink-0 px-6 pt-6">
-          <DialogTitle>{t(labelKey)}</DialogTitle>
-          <DialogDescription>{t(descKey)}</DialogDescription>
-        </DialogHeader>
-
-        <ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <ScrollAreaViewport
-            ref={contentRef}
-            tabIndex={-1}
-            className="min-h-0 flex-1 overscroll-contain"
-          >
-            <ScrollAreaContent
-              className="px-6 py-4"
-              style={{ minWidth: '100%' }}
-            >
-              <DirectoryPreferencesStatus
-                loading={directories.loading}
-                error={directories.error}
-                disabled={busy}
-                onRetry={() => {
-                  contentRef.current?.focus({ preventScroll: true })
-                  void directories.refresh()
-                }}
-              />
-
-              <Form {...form}>
-                <form noValidate onSubmit={onSubmit}>
-                  <fieldset
-                    className="min-w-0 space-y-4"
-                    disabled={fieldsDisabled}
-                  >
-                    {!isWeb && (
-                      <FormField
-                        control={form.control}
-                        name="launchAtStartup"
-                        render={({ field }) => (
-                          <SettingsFormRow>
-                            <div className="space-y-1">
-                              <FormLabel>
-                                {t('settings.general.launchAtStartup')}
-                              </FormLabel>
-                              <FormDescription className="text-xs">
-                                {t('settings.general.launchAtStartupDesc')}
-                              </FormDescription>
-                            </div>
-                            <FormControl>
-                              <Switch
-                                disabled={fieldsDisabled}
-                                checked={field.value}
-                                onCheckedChange={field.onChange}
-                              />
-                            </FormControl>
-                          </SettingsFormRow>
-                        )}
-                      />
-                    )}
-
-                    {!isWeb && (
-                      <FormField
-                        control={form.control}
-                        name="showMainWindowAtLogin"
-                        render={({ field }) => (
-                          <SettingsFormRow>
-                            <div className="space-y-1">
-                              <FormLabel>
-                                {t('settings.general.showMainWindowAtLogin')}
-                              </FormLabel>
-                              <FormDescription className="text-xs">
-                                {t(
-                                  'settings.general.showMainWindowAtLoginDesc',
-                                  {
-                                    mode: t(
-                                      transport.platform === 'darwin'
-                                        ? 'settings.appearance.runModeTray'
-                                        : 'settings.appearance.runModeTrayDesktop'
-                                    ),
-                                  }
-                                )}
-                              </FormDescription>
-                            </div>
-                            <FormControl>
-                              <Switch
-                                disabled={
-                                  fieldsDisabled ||
-                                  !form.watch('launchAtStartup')
-                                }
-                                checked={field.value}
-                                onCheckedChange={field.onChange}
-                              />
-                            </FormControl>
-                          </SettingsFormRow>
-                        )}
-                      />
-                    )}
-
-                    <FormField
-                      control={form.control}
-                      name="defaultSaveDir"
-                      render={({ field }) => (
-                        <FormItem className="space-y-2">
-                          <div className="space-y-1">
-                            <FormLabel>
-                              {t('settings.general.defaultSaveDir')}
-                            </FormLabel>
-                            <FormDescription className="text-xs">
-                              {t('settings.general.defaultSaveDirDesc')}
-                            </FormDescription>
-                          </div>
-                          <SettingsDirectoryPicker
-                            inputProps={{
-                              ref: field.ref,
-                              onBlur: field.onBlur,
-                            }}
-                            recordRecent={false}
-                            allowFavoriteEditing={false}
-                            disabled={directories.saving || favoritePicking}
-                            onPickingChange={setDefaultPicking}
-                          />
-                          <FormMessage className="basis-full text-xs" />
-                        </FormItem>
-                      )}
-                    />
-
-                    <div className="space-y-3 border-b pb-4">
-                      <p className="text-xs text-muted-foreground">
-                        {t('directoryPreferences.sectionDescription')}
-                      </p>
-                      <DirectoryPreferencesSection
-                        preferences={directories.preferences}
-                        onChange={directories.setPreferences}
-                        disabled={
-                          busy || directories.loading || !directories.ready
-                        }
-                        onPickingChange={setFavoritePicking}
-                      />
-                    </div>
-
-                    <FormField
-                      control={form.control}
-                      name="autofillClipboardLinks"
-                      render={({ field }) => (
-                        <SettingsFormRow>
-                          <div className="space-y-1">
-                            <FormLabel>
-                              {t('settings.general.autofillClipboardLinks')}
-                            </FormLabel>
-                            <FormDescription className="text-xs">
-                              {t('settings.general.autofillClipboardLinksDesc')}
-                            </FormDescription>
-                          </div>
-                          <FormControl>
-                            <Switch
-                              disabled={fieldsDisabled}
-                              checked={field.value}
-                              onCheckedChange={field.onChange}
-                            />
-                          </FormControl>
-                        </SettingsFormRow>
-                      )}
-                    />
-
-                    <FormField
-                      control={form.control}
-                      name="notifyOnComplete"
-                      render={({ field }) => (
-                        <SettingsFormRow>
-                          <div className="space-y-1">
-                            <FormLabel>
-                              {t('settings.general.notifyOnComplete')}
-                            </FormLabel>
-                            <FormDescription className="text-xs">
-                              {t('settings.general.notifyOnCompleteDesc')}
-                            </FormDescription>
-                          </div>
-                          <FormControl>
-                            <Switch
-                              disabled={fieldsDisabled}
-                              checked={field.value}
-                              onCheckedChange={field.onChange}
-                            />
-                          </FormControl>
-                        </SettingsFormRow>
-                      )}
-                    />
-
-                    <FormField
-                      control={form.control}
-                      name="notifyOnError"
-                      render={({ field }) => (
-                        <SettingsFormRow>
-                          <div className="space-y-1">
-                            <FormLabel>
-                              {t('settings.general.notifyOnError')}
-                            </FormLabel>
-                            <FormDescription className="text-xs">
-                              {t('settings.general.notifyOnErrorDesc')}
-                            </FormDescription>
-                          </div>
-                          <FormControl>
-                            <Switch
-                              disabled={fieldsDisabled}
-                              checked={field.value}
-                              onCheckedChange={field.onChange}
-                            />
-                          </FormControl>
-                        </SettingsFormRow>
-                      )}
-                    />
-
-                    {!isWeb && (
-                      <FormField
-                        control={form.control}
-                        name="warnBeforeQuit"
-                        render={({ field }) => (
-                          <SettingsFormRow>
-                            <div className="space-y-1">
-                              <FormLabel>
-                                {t('settings.general.warnBeforeQuit')}
-                              </FormLabel>
-                              <FormDescription className="text-xs">
-                                {t('settings.general.warnBeforeQuitDesc')}
-                              </FormDescription>
-                            </div>
-                            <FormControl>
-                              <Switch
-                                disabled={fieldsDisabled}
-                                checked={field.value}
-                                onCheckedChange={field.onChange}
-                              />
-                            </FormControl>
-                          </SettingsFormRow>
-                        )}
-                      />
-                    )}
-                  </fieldset>
-                </form>
-              </Form>
-            </ScrollAreaContent>
-          </ScrollAreaViewport>
-          <ScrollBar />
-        </ScrollArea>
-
-        <DialogFooter className="shrink-0 border-t border-border px-6 py-4">
-          {form.formState.errors.root?.save && (
-            <p role="alert" className="mr-auto text-xs text-destructive">
-              {form.formState.errors.root.save.message}
-            </p>
-          )}
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={busy}
-            onClick={close}
-          >
-            {t('common.cancel')}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            onClick={onSubmit}
-            disabled={
-              form.formState.isSubmitting ||
-              busy ||
-              directories.loading ||
-              !directories.ready
-            }
-          >
-            {t('common.save')}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-function SettingsDirectoryPicker({
-  inputProps,
-  ...props
-}: Omit<ComponentProps<typeof DirectoryPicker>, 'name'>) {
-  const { formItemId, formMessageId, formDescriptionId, error } = useFormField()
-  return (
-    <DirectoryPicker
-      {...props}
-      name="defaultSaveDir"
-      inputProps={{
-        ...inputProps,
-        id: formItemId,
-        'aria-invalid': Boolean(error),
-        'aria-describedby': `${formDescriptionId} ${formMessageId}`,
-      }}
+  const boolRow = (
+    name:
+      | 'launchAtStartup'
+      | 'showMainWindowAtLogin'
+      | 'lightweightMode'
+      | 'warnBeforeQuit'
+      | 'notifyInAppOnComplete'
+      | 'notifyInAppOnError',
+    description?: string,
+    dependsOn = true
+  ) => (
+    <SettingsSwitchField
+      control={form.control}
+      name={name}
+      label={t(`settings.general.${name}`)}
+      description={description ? t(description) : undefined}
+      disabled={disabled || !dependsOn}
     />
+  )
+
+  const notificationRow = (
+    system: 'notifyOnComplete' | 'notifyOnError',
+    inside: 'notifyInAppOnComplete' | 'notifyInAppOnError',
+    label: string
+  ) => {
+    const os = form.watch(system)
+    const app = form.watch(inside)
+    const value = os ? (app ? 'both' : 'system') : app ? 'app' : 'none'
+    const options = [
+      { value: 'none', label: t('settings.general.notificationOff') },
+      { value: 'system', label: t('settings.general.notificationSystem') },
+      { value: 'app', label: t('settings.general.notificationInApp') },
+      { value: 'both', label: t('settings.general.notificationBoth') },
+    ]
+    return (
+      <FormField
+        control={form.control}
+        name={system}
+        render={() => (
+          <SettingsFormRow>
+            <FormLabel>{t(label)}</FormLabel>
+            <FormControl>
+              <Select
+                items={options}
+                value={value}
+                disabled={disabled}
+                onValueChange={(v) => {
+                  if (!v) return
+                  form.setValue(system, v === 'system' || v === 'both', {
+                    shouldDirty: true,
+                  })
+                  form.setValue(inside, v === 'app' || v === 'both', {
+                    shouldDirty: true,
+                  })
+                }}
+              >
+                <SettingsSelectTrigger>
+                  <SelectValue />
+                </SettingsSelectTrigger>
+                <SelectContent {...POPPER_END}>
+                  <SelectGroup>
+                    {options.map((o) => (
+                      <SelectItem key={o.value} value={o.value}>
+                        {o.label}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </FormControl>
+          </SettingsFormRow>
+        )}
+      />
+    )
+  }
+
+  const runModeOptions = isMac
+    ? [
+        {
+          value: RunMode.Standard,
+          label: t('settings.general.runModeStandard'),
+        },
+        { value: RunMode.TrayOnly, label: t('settings.general.runModeTray') },
+        {
+          value: RunMode.HideTray,
+          label: t('settings.general.runModeHideTray'),
+        },
+      ]
+    : [
+        {
+          value: RunMode.Standard,
+          label: t('settings.appearance.runModeStandardDesktop'),
+        },
+        {
+          value: RunMode.TrayOnly,
+          label: t('settings.appearance.runModeTrayDesktop'),
+        },
+      ]
+  const badgeOptions = ['count', 'dot', 'hidden'].map((value) => ({
+    value,
+    label: t(
+      `settings.general.notificationBadge${value[0].toUpperCase()}${value.slice(1)}`
+    ),
+  }))
+
+  return (
+    <SettingsDialogShell
+      open={open}
+      onClose={onClose}
+      title={t(labelKey)}
+      description={t(
+        isWeb
+          ? 'settings.general.inAppNotificationsDesc'
+          : 'settings.general.description'
+      )}
+      form={form}
+      onSubmit={onSubmit}
+      busy={busy}
+      disabled={disabled}
+      beforeForm={
+        <DirectoryPreferencesStatus
+          loading={directories.loading}
+          error={directories.error}
+          disabled={busy}
+          onRetry={() => void directories.refresh()}
+        />
+      }
+    >
+      {!isWeb && (
+        <>
+          <h3 className="text-sm font-semibold">
+            {t('settings.general.startupAndQuitting')}
+          </h3>
+          {isLinux ? (
+            <div className="space-y-1">
+              <p className="text-sm font-medium">
+                {t('settings.general.launchAtStartup')}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {t('settings.general.linuxAutostartDesc')}
+              </p>
+              <a
+                href={getLinuxAutostartUrl(
+                  i18n.resolvedLanguage ?? i18n.language
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-0.5 rounded-sm py-0.5 text-xs text-muted-foreground underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {t('settings.general.linuxAutostartGuide')}
+                <ArrowUpRightIcon aria-hidden="true" className="size-3" />
+              </a>
+            </div>
+          ) : (
+            <>
+              {boolRow(
+                'launchAtStartup',
+                portable
+                  ? 'settings.portable.integrationUnavailable'
+                  : undefined,
+                !portable
+              )}
+              {boolRow(
+                'showMainWindowAtLogin',
+                undefined,
+                !portable && form.watch('launchAtStartup')
+              )}
+            </>
+          )}
+          <SettingsSelectField
+            control={form.control}
+            name="runMode"
+            label={t(
+              isMac
+                ? 'settings.general.runMode'
+                : 'settings.appearance.runModeLaunch'
+            )}
+            description={
+              isLinux ? t('settings.appearance.runModeLinuxDesc') : undefined
+            }
+            items={runModeOptions}
+            disabled={disabled}
+            triggerClassName="min-w-48"
+            contentProps={POPPER_END}
+          />
+          {boolRow('lightweightMode', 'settings.general.lightweightModeDesc')}
+          {boolRow('warnBeforeQuit', 'settings.general.warnBeforeQuitDesc')}
+          <Separator className="my-4" />
+        </>
+      )}
+      <h3 className="text-sm font-semibold">
+        {t('settings.general.notifications')}
+      </h3>
+      {!isWeb && (
+        <p className="text-xs text-muted-foreground">
+          {t('settings.general.notificationsDesc')}
+        </p>
+      )}
+      {isWeb
+        ? boolRow('notifyInAppOnComplete')
+        : notificationRow(
+            'notifyOnComplete',
+            'notifyInAppOnComplete',
+            'settings.general.downloadCompleted'
+          )}
+      {isWeb
+        ? boolRow('notifyInAppOnError')
+        : notificationRow(
+            'notifyOnError',
+            'notifyInAppOnError',
+            'settings.general.downloadFailed'
+          )}
+      <SettingsSelectField
+        control={form.control}
+        name="notificationBadgeStyle"
+        label={t('settings.general.notificationBadgeStyle')}
+        description={t('settings.general.notificationBadgeDesc')}
+        items={badgeOptions}
+        disabled={disabled}
+        contentProps={POPPER_END}
+      />
+    </SettingsDialogShell>
   )
 }

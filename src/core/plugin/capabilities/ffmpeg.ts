@@ -31,7 +31,81 @@
 
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import type { FfmpegDetection } from './ffmpeg-detect'
+import path from 'node:path'
+import { isForbiddenFfmpegPathSyntax } from '../hooks/ffmpeg-path-classify'
+import {
+  type FfmpegDetection,
+  type FfmpegDetectionResult,
+  projectActiveToLegacy,
+} from './ffmpeg-detect'
+
+// 强制单文件本地媒体输入白名单，阻断 HLS/DASH/concat/image2/rawvideo 等跨文件或任意字节解复用攻击
+const LOCAL_MEDIA_INPUT_OPTIONS = [
+  '-protocol_whitelist',
+  'file',
+  '-format_whitelist',
+  'mov,matroska,webm,avi,mpegts,mpegvideo,mpeg,aac,mp3,flac,ogg,wav,flv',
+]
+
+// 输出端同样显式锁定仅允许 file 协议
+const LOCAL_MEDIA_OUTPUT_OPTIONS = ['-protocol_whitelist', 'file']
+
+export const ALLOWED_VIDEO_CODECS = new Set([
+  'libx264',
+  'libx265',
+  'libvpx',
+  'libvpx-vp9',
+  'libaom-av1',
+  'libsvtav1',
+  'mpeg4',
+  'copy',
+])
+
+export const ALLOWED_AUDIO_CODECS = new Set([
+  'aac',
+  'libmp3lame',
+  'libopus',
+  'libvorbis',
+  'flac',
+  'pcm_s16le',
+  'copy',
+])
+
+const STRIPPED_FFMPEG_ENV_KEYS = [
+  'FFREPORT',
+  'http_proxy',
+  'https_proxy',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
+  'all_proxy',
+  'NO_PROXY',
+  'no_proxy',
+]
+
+function sanitizedFfmpegEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env }
+  for (const key of STRIPPED_FFMPEG_ENV_KEYS) {
+    delete env[key]
+  }
+  return env
+}
+
+/** 强制校验所有传给 FFmpeg 的本地路径为安全的绝对本地文件路径，阻断协议 URI 与选项注入。 */
+function assertSafeLocalFfmpegPath(filePath: string, label: string): void {
+  if (
+    isForbiddenFfmpegPathSyntax(filePath) ||
+    !path.isAbsolute(filePath) ||
+    (process.platform === 'win32'
+      ? !/^[A-Za-z]:\\/.test(filePath)
+      : !filePath.startsWith('/'))
+  ) {
+    throw new FfmpegError(
+      'plugin.ffmpeg.invalid_path',
+      `ffmpeg ${label} must be a safe absolute local path`
+    )
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Error class
@@ -87,6 +161,8 @@ export interface MediaInfo {
 
 export interface FfmpegCapabilityHostOptions {
   detect: FfmpegDetection
+  /** Revalidate managed binaries immediately before every spawn, including cached paths. */
+  validateBinaryPath?: (binaryPath: string) => void
   /**
    * Optional staging redirect. Primary callers (CapabilityBridge.gateFfmpegOutput)
    * pre-redirect the output before invoking run/transcode/etc., so this hook is
@@ -227,14 +303,19 @@ function unavailableHandle(id: string): FfmpegOpHandle<{ outputPath: string }> {
 }
 
 export class FfmpegCapabilityHost {
-  private readonly detect: FfmpegDetection
+  private detect: FfmpegDetection
+  private detectionGeneration = 0
   private readonly stagingPathFor: ((p: string) => string) | undefined
   private readonly spawnFn: typeof spawn
+  private readonly validateBinaryPath:
+    | ((binaryPath: string) => void)
+    | undefined
 
   constructor(opts: FfmpegCapabilityHostOptions) {
     this.detect = opts.detect
     this.stagingPathFor = opts.stagingPathFor
     this.spawnFn = opts.spawnFn ?? spawn
+    this.validateBinaryPath = opts.validateBinaryPath
   }
 
   get available(): boolean {
@@ -245,12 +326,40 @@ export class FfmpegCapabilityHost {
     return this.detect.version
   }
 
+  /** Refresh future calls after an explicit host probe; running children keep their binary. */
+  updateDetection(detection: FfmpegDetection): void {
+    this.detectionGeneration++
+    this.detect = { ...detection }
+  }
+
+  /** Older probes may finish last, but cannot overwrite the newest requested snapshot. */
+  async refreshDetection(
+    probe: () => Promise<FfmpegDetectionResult>
+  ): Promise<FfmpegDetectionResult> {
+    const generation = ++this.detectionGeneration
+    try {
+      const result = await probe()
+      if (generation === this.detectionGeneration)
+        this.detect = projectActiveToLegacy(result)
+      return result
+    } catch (error) {
+      if (generation === this.detectionGeneration)
+        this.detect = { available: false }
+      throw error
+    }
+  }
+
   // -------------------------------------------------------------------------
   // run
   // -------------------------------------------------------------------------
 
   run(opts: FfmpegRunOptions): FfmpegOpHandle<{ outputPath: string }> {
     if (!this.detect.available || !this.detect.binaryPath) {
+      return unavailableHandle(randomUUID())
+    }
+    try {
+      this.validateBinaryPath?.(this.detect.binaryPath)
+    } catch {
       return unavailableHandle(randomUUID())
     }
 
@@ -279,6 +388,7 @@ export class FfmpegCapabilityHost {
 
     const proc = this.spawnFn(binaryPath, opts.argv, {
       stdio: ['ignore', 'pipe', 'pipe'],
+      env: sanitizedFfmpegEnv(),
     })
 
     // -----------------------------------------------------------------------
@@ -286,11 +396,12 @@ export class FfmpegCapabilityHost {
     // -----------------------------------------------------------------------
 
     let aborted = false
+    let settled = false
     let killTimer: ReturnType<typeof setTimeout> | undefined
     let timeoutTimer: ReturnType<typeof setTimeout>
 
     const abort = (): void => {
-      if (aborted) return
+      if (aborted || settled) return
       aborted = true
       clearTimeout(timeoutTimer)
       try {
@@ -357,8 +468,8 @@ export class FfmpegCapabilityHost {
     let stderrBuf = ''
     proc.stderr?.on('data', (chunk: Buffer) => {
       stderrBuf += chunk.toString()
-      const lines = stderrBuf.split('\n')
-      stderrBuf = lines.pop() ?? ''
+      const lines = stderrBuf.split(/[\r\n]/)
+      stderrBuf = (lines.pop() ?? '').slice(-8192)
       for (const line of lines) {
         const p = parseProgress(line, expectedDurationMs)
         if (p !== null) emitProgress(p)
@@ -371,6 +482,8 @@ export class FfmpegCapabilityHost {
 
     const result = new Promise<{ outputPath: string }>((resolve, reject) => {
       proc.on('error', (err: Error) => {
+        settled = true
+        opts.signal?.removeEventListener('abort', abort)
         clearTimeout(timeoutTimer)
         clearTimeout(killTimer)
         clearTimeout(keepAliveTimer)
@@ -384,12 +497,21 @@ export class FfmpegCapabilityHost {
       })
 
       proc.on('close', (code: number | null) => {
+        settled = true
+        opts.signal?.removeEventListener('abort', abort)
         clearTimeout(timeoutTimer)
         clearTimeout(killTimer)
         clearTimeout(keepAliveTimer)
         queue.close()
 
-        if (code === 0) {
+        if (aborted) {
+          reject(
+            new FfmpegError(
+              'plugin.ffmpeg.aborted',
+              'FFmpeg operation cancelled'
+            )
+          )
+        } else if (code === 0) {
           resolve({ outputPath: resolvedOutputPath })
         } else {
           reject(
@@ -409,34 +531,81 @@ export class FfmpegCapabilityHost {
   // probe
   // -------------------------------------------------------------------------
 
-  probe(input: { path: string }): Promise<MediaInfo> {
+  probe(input: {
+    path: string
+    signal?: AbortSignal
+    localOnly?: boolean
+  }): Promise<MediaInfo> {
     if (!this.detect.available || !this.detect.binaryPath) {
       return Promise.reject(
         new FfmpegError('plugin.capability.unavailable', 'ffmpeg not available')
       )
     }
 
+    try {
+      assertSafeLocalFfmpegPath(input.path, 'probe input')
+    } catch (err) {
+      return Promise.reject(err)
+    }
+
     // biome-ignore lint/style/noNonNullAssertion: binaryPath guarded above
     const binaryPath = this.detect.binaryPath!
 
     return new Promise<MediaInfo>((resolve, reject) => {
+      try {
+        this.validateBinaryPath?.(binaryPath)
+      } catch {
+        reject(
+          new FfmpegError(
+            'plugin.ffmpeg.untrusted',
+            'FFmpeg integrity check failed'
+          )
+        )
+        return
+      }
       // `ffmpeg -i <input>` prints the container/stream metadata to stderr
       // during input analysis, then exits non-zero ("output file must be
       // specified") — we ignore the exit code. We deliberately do NOT append
       // `-f null -`: that forces a full decode of the entire file (minutes for
       // a multi-GB video, tripping the 30s timeout) yet produces nothing this
       // parser reads — duration/format/streams all come from the header block.
-      const proc = this.spawnFn(binaryPath, ['-i', input.path], {
-        stdio: ['ignore', 'pipe', 'pipe'],
-      })
+      input.signal?.throwIfAborted()
+      // 始终强制启用本地单文件输入白名单，杜绝通过 probe 读取播放列表或发起 SSRF
+      const proc = this.spawnFn(
+        binaryPath,
+        ['-nostdin', ...LOCAL_MEDIA_INPUT_OPTIONS, '-i', input.path],
+        {
+          stdio: ['ignore', 'pipe', 'pipe'],
+          env: sanitizedFfmpegEnv(),
+        }
+      )
 
-      const timer = setTimeout(() => {
+      let closed = false
+      let failure: FfmpegError | undefined
+      let killTimer: ReturnType<typeof setTimeout> | undefined
+      const stop = (error: FfmpegError) => {
+        if (closed || failure) return
+        failure = error
+        clearTimeout(timer)
         try {
           proc.kill('SIGTERM')
         } catch {
-          // ignore
+          // The child may already have exited; still wait for close.
         }
-        reject(
+        killTimer = setTimeout(() => {
+          try {
+            proc.kill('SIGKILL')
+          } catch {
+            // The child may already have exited.
+          }
+        }, SIGKILL_GRACE_MS)
+      }
+      const abort = () =>
+        stop(
+          new FfmpegError('plugin.ffmpeg.aborted', 'FFmpeg operation cancelled')
+        )
+      const timer = setTimeout(() => {
+        stop(
           new FfmpegError(
             'plugin.ffmpeg.probe_timeout',
             'ffmpeg probe timed out'
@@ -457,17 +626,23 @@ export class FfmpegCapabilityHost {
       })
 
       proc.on('error', (err: Error) => {
-        clearTimeout(timer)
-        reject(
-          new FfmpegError(
-            'plugin.ffmpeg.spawn_error',
-            `ffmpeg spawn error: ${err.message}`
-          )
+        // ChildProcess emits close after error, including spawn failure.
+        // Settling here would release the manual job while the child is alive.
+        failure ??= new FfmpegError(
+          'plugin.ffmpeg.spawn_error',
+          `ffmpeg spawn error: ${err.message}`
         )
       })
 
       proc.on('close', () => {
+        closed = true
         clearTimeout(timer)
+        clearTimeout(killTimer)
+        input.signal?.removeEventListener('abort', abort)
+        if (failure) {
+          reject(failure)
+          return
+        }
         // ffmpeg -i ... -f null - exits 1 for probe; we ignore the code.
         const durationMatch = DURATION_RE.exec(stderrCapture)
         const durationMs = durationMatch
@@ -496,6 +671,8 @@ export class FfmpegCapabilityHost {
 
         resolve({ durationMs, format, streams })
       })
+      input.signal?.addEventListener('abort', abort, { once: true })
+      if (input.signal?.aborted) abort()
     })
   }
 
@@ -512,13 +689,32 @@ export class FfmpegCapabilityHost {
     signal?: AbortSignal
     expectedDurationMs?: number
   }): FfmpegOpHandle<{ outputPath: string }> {
+    assertSafeLocalFfmpegPath(opts.input, 'transcode input')
+    assertSafeLocalFfmpegPath(opts.output, 'transcode output')
+    const videoCodec = opts.videoCodec ?? 'libx264'
+    const audioCodec = opts.audioCodec ?? 'aac'
+    if (!ALLOWED_VIDEO_CODECS.has(videoCodec)) {
+      throw new FfmpegError(
+        'plugin.ffmpeg.invalid_codec',
+        `Unsupported video codec: ${videoCodec}`
+      )
+    }
+    if (!ALLOWED_AUDIO_CODECS.has(audioCodec)) {
+      throw new FfmpegError(
+        'plugin.ffmpeg.invalid_codec',
+        `Unsupported audio codec: ${audioCodec}`
+      )
+    }
     const argv = [
+      '-nostdin',
+      ...LOCAL_MEDIA_INPUT_OPTIONS,
       '-i',
       opts.input,
       '-c:v',
-      opts.videoCodec ?? 'libx264',
+      videoCodec,
       '-c:a',
-      opts.audioCodec ?? 'aac',
+      audioCodec,
+      ...LOCAL_MEDIA_OUTPUT_OPTIONS,
       '-y',
       opts.output,
     ]
@@ -543,6 +739,8 @@ export class FfmpegCapabilityHost {
     signal?: AbortSignal
     expectedDurationMs?: number
   }): FfmpegOpHandle<{ outputPath: string }> {
+    assertSafeLocalFfmpegPath(opts.input, 'extractAudio input')
+    assertSafeLocalFfmpegPath(opts.output, 'extractAudio output')
     const codecMap: Record<string, string> = {
       mp3: 'libmp3lame',
       aac: 'aac',
@@ -551,11 +749,14 @@ export class FfmpegCapabilityHost {
     }
     const ffmpegCodec = codecMap[opts.codec ?? 'mp3'] ?? 'libmp3lame'
     const argv = [
+      '-nostdin',
+      ...LOCAL_MEDIA_INPUT_OPTIONS,
       '-i',
       opts.input,
       '-vn',
       '-c:a',
       ffmpegCodec,
+      ...LOCAL_MEDIA_OUTPUT_OPTIONS,
       '-y',
       opts.output,
     ]
@@ -576,18 +777,32 @@ export class FfmpegCapabilityHost {
     videoInput: string
     audioInput: string
     output: string
+    expectedDurationMs?: number
+    localOnly?: boolean
     timeoutMs?: number
     signal?: AbortSignal
   }): FfmpegOpHandle<{ outputPath: string }> {
+    assertSafeLocalFfmpegPath(opts.videoInput, 'mergeStreams videoInput')
+    assertSafeLocalFfmpegPath(opts.audioInput, 'mergeStreams audioInput')
+    assertSafeLocalFfmpegPath(opts.output, 'mergeStreams output')
+    // 始终独立约束每个输入，防止任一输入触发网络或播放列表越界读取
     const argv = [
+      '-nostdin',
+      ...LOCAL_MEDIA_INPUT_OPTIONS,
       '-i',
       opts.videoInput,
+      ...LOCAL_MEDIA_INPUT_OPTIONS,
       '-i',
       opts.audioInput,
+      '-map',
+      '0:v:0',
+      '-map',
+      '1:a:0',
       '-c:v',
       'copy',
       '-c:a',
       'copy',
+      ...LOCAL_MEDIA_OUTPUT_OPTIONS,
       '-y',
       opts.output,
     ]
@@ -596,6 +811,7 @@ export class FfmpegCapabilityHost {
       outputPath: opts.output,
       timeoutMs: opts.timeoutMs,
       signal: opts.signal,
+      expectedDurationMs: opts.expectedDurationMs,
     })
   }
 
@@ -612,18 +828,55 @@ export class FfmpegCapabilityHost {
     timeoutMs?: number
     signal?: AbortSignal
   }): FfmpegOpHandle<{ outputPath: string }> {
+    assertSafeLocalFfmpegPath(opts.input, 'generateThumbnail input')
+    assertSafeLocalFfmpegPath(opts.output, 'generateThumbnail output')
+    // 禁止输出路径包含 %，防止 image2 序列模板展开写入多个文件
+    if (opts.output.includes('%')) {
+      throw new FfmpegError(
+        'plugin.ffmpeg.invalid_path',
+        'ffmpeg thumbnail output must not contain % format specifiers'
+      )
+    }
+    const timestampSec = opts.timestampSec ?? 1
+    if (!Number.isFinite(timestampSec) || timestampSec < 0) {
+      throw new FfmpegError(
+        'plugin.ffmpeg.invalid_option',
+        'ffmpeg thumbnail timestampSec must be a non-negative finite number'
+      )
+    }
+    for (const [label, dim] of [
+      ['width', opts.width],
+      ['height', opts.height],
+    ] as const) {
+      if (
+        dim !== undefined &&
+        (!Number.isInteger(dim) || dim < 1 || dim > 8192)
+      ) {
+        throw new FfmpegError(
+          'plugin.ffmpeg.invalid_option',
+          `ffmpeg thumbnail ${label} must be an integer between 1 and 8192`
+        )
+      }
+    }
     const sizeArgs: string[] =
       opts.width !== undefined || opts.height !== undefined
         ? ['-vf', `scale=${opts.width ?? -1}:${opts.height ?? -1}`]
         : []
     const argv = [
+      '-nostdin',
       '-ss',
-      String(opts.timestampSec ?? 1),
+      String(timestampSec),
+      ...LOCAL_MEDIA_INPUT_OPTIONS,
       '-i',
       opts.input,
       '-frames:v',
       '1',
       ...sizeArgs,
+      '-f',
+      'image2',
+      '-update',
+      '1',
+      ...LOCAL_MEDIA_OUTPUT_OPTIONS,
       '-y',
       opts.output,
     ]

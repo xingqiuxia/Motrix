@@ -1,8 +1,8 @@
 //! Thin, checked wrappers around the Windows native handle APIs we need.
 
 use super::super::windows_policy::{
-    is_online_smb2, is_transient_rename_conflict, remote_directory_acknowledged,
-    rename_retry_delay_ms, unsupported_information,
+    RenameRetryBudget, case_sensitive_query, is_online_smb2, remote_directory_acknowledged,
+    unsupported_information,
 };
 use crate::error::{native_error, os_code};
 use std::ffi::{OsStr, c_void};
@@ -11,7 +11,6 @@ use std::mem::size_of;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
-use std::time::Duration;
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
     FILE_CREATE, FILE_DIRECTORY_FILE, FILE_DISPOSITION_DELETE,
@@ -154,6 +153,36 @@ pub(super) fn open_anchor(path: &Path, mutable: bool) -> io::Result<OwnedHandle>
     Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
 }
 
+pub(super) fn open_selected(parent: &OwnedHandle, name: &[u16]) -> io::Result<OwnedHandle> {
+    nt_create(
+        parent,
+        name,
+        FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        SHARE_HELD_ARTIFACT,
+        FILE_OPEN,
+        OPEN_COMMON | FILE_NON_DIRECTORY_FILE,
+    )
+}
+
+fn open_regular(parent: &OwnedHandle, name: &[u16], access: u32) -> io::Result<OwnedHandle> {
+    nt_create(
+        parent,
+        name,
+        access | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        SHARE_HELD_ARTIFACT,
+        FILE_OPEN,
+        OPEN_COMMON | FILE_NON_DIRECTORY_FILE,
+    )
+}
+
+pub(super) fn open_flush_file(parent: &OwnedHandle, name: &[u16]) -> io::Result<OwnedHandle> {
+    open_regular(parent, name, FILE_WRITE_DATA)
+}
+
+pub(super) fn open_rename_file(parent: &OwnedHandle, name: &[u16]) -> io::Result<OwnedHandle> {
+    open_regular(parent, name, FILE_READ_DATA | DELETE)
+}
+
 pub(super) fn open_existing(parent: &OwnedHandle, name: &[u16]) -> io::Result<OwnedHandle> {
     match nt_create(
         parent,
@@ -252,6 +281,88 @@ fn nt_create(
     disposition: u32,
     options: u32,
 ) -> io::Result<OwnedHandle> {
+    nt_create_with_security(
+        parent,
+        name,
+        desired_access,
+        share_access,
+        disposition,
+        options,
+        std::ptr::null(),
+    )
+}
+
+// Protected, inheritable DACL grants the owner and SYSTEM access from creation.
+// No permissive-directory interval exists before copying selected input data.
+pub(super) fn create_private_directory(
+    parent: &OwnedHandle,
+    name: &[u16],
+) -> io::Result<OwnedHandle> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
+    use windows_sys::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
+    let mut flags = 0;
+    if unsafe {
+        GetVolumeInformationByHandleW(
+            parent.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut flags,
+            std::ptr::null_mut(),
+            0,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    if flags & FILE_PERSISTENT_ACLS == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "operation staging requires persistent ACLs",
+        ));
+    }
+    let sddl: Vec<u16> = "D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)\0"
+        .encode_utf16()
+        .collect();
+    let mut descriptor: *mut c_void = std::ptr::null_mut();
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let result = nt_create_with_security(
+        parent,
+        name,
+        TARGET_DIRECTORY_ACCESS,
+        SHARE_HELD_ARTIFACT,
+        FILE_CREATE,
+        OPEN_COMMON | FILE_DIRECTORY_FILE,
+        descriptor,
+    );
+    unsafe {
+        LocalFree(descriptor);
+    }
+    result
+}
+
+fn nt_create_with_security(
+    parent: &OwnedHandle,
+    name: &[u16],
+    desired_access: FILE_ACCESS_RIGHTS,
+    share_access: u32,
+    disposition: u32,
+    options: u32,
+    security_descriptor: *const c_void,
+) -> io::Result<OwnedHandle> {
     if name.is_empty() || name.len() > (u16::MAX as usize / size_of::<u16>()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -273,8 +384,8 @@ fn nt_create(
         Length: u32::try_from(size_of::<OBJECT_ATTRIBUTES>()).expect("OBJECT_ATTRIBUTES size"),
         RootDirectory: parent.as_raw_handle(),
         ObjectName: &object_name,
-        Attributes: object_attributes(parent),
-        SecurityDescriptor: std::ptr::null(),
+        Attributes: object_attributes(parent)?,
+        SecurityDescriptor: security_descriptor.cast(),
         SecurityQualityOfService: std::ptr::null(),
     };
     let mut handle: HANDLE = std::ptr::null_mut();
@@ -301,7 +412,7 @@ fn nt_create(
     Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
 }
 
-fn object_attributes(parent: &OwnedHandle) -> u32 {
+fn object_attributes(parent: &OwnedHandle) -> io::Result<u32> {
     const FILE_CS_FLAG_CASE_SENSITIVE_DIR: u32 = 1;
     let mut info = FILE_CASE_SENSITIVE_INFO::default();
     let result = unsafe {
@@ -313,11 +424,20 @@ fn object_attributes(parent: &OwnedHandle) -> u32 {
                 .expect("FILE_CASE_SENSITIVE_INFO size"),
         )
     };
-    if result != 0 && info.Flags & FILE_CS_FLAG_CASE_SENSITIVE_DIR != 0 {
+    let sensitive = case_sensitive_query(if result == 0 {
+        Err(native_error(
+            io::Error::last_os_error(),
+            "GetFileInformationByHandleEx(FileCaseSensitiveInfo)",
+            None,
+        ))
+    } else {
+        Ok(info.Flags & FILE_CS_FLAG_CASE_SENSITIVE_DIR != 0)
+    })?;
+    Ok(if sensitive {
         OBJ_DONT_REPARSE
     } else {
         OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE
-    }
+    })
 }
 
 pub(super) fn rename_no_replace(
@@ -357,35 +477,16 @@ pub(super) fn rename_no_replace(
     )
 }
 
-/// Rename with surge-style exponential backoff. Antivirus scanners, search
-/// indexers and handles lingering after `Close()` returns can hold the
-/// artifact or target name with a sharing violation for a few milliseconds;
-/// only that error family (`ACCESS_DENIED`, `SHARING_VIOLATION`,
-/// `LOCK_VIOLATION`) is retried, five attempts with a 50 ms doubling base.
-/// Every other error — and exhaustion of the schedule — is reported
-/// immediately, so the host journal recovery path is unchanged.
+/// Retry only failed rename calls, sharing the admission wait budget.
 pub(super) fn rename_no_replace_with_retry(
     artifact: &OwnedHandle,
     target_parent: &OwnedHandle,
     target_name: &[u16],
+    budget: &RenameRetryBudget,
 ) -> io::Result<()> {
-    let mut attempt = 0_usize;
-    loop {
-        let error = match rename_no_replace(artifact, target_parent, target_name) {
-            Ok(()) => return Ok(()),
-            Err(error) => error,
-        };
-        let delay = is_transient_rename_conflict(os_code(&error))
-            .then(|| rename_retry_delay_ms(attempt))
-            .flatten();
-        match delay {
-            Some(delay) => {
-                std::thread::sleep(Duration::from_millis(delay));
-                attempt += 1;
-            }
-            None => return Err(error),
-        }
-    }
+    budget.run("rename", "unknown", || {
+        rename_no_replace(artifact, target_parent, target_name)
+    })
 }
 
 pub(super) fn mark_delete(artifact: &OwnedHandle) -> io::Result<()> {

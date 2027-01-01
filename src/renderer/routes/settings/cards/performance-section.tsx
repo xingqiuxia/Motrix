@@ -1,3 +1,11 @@
+import {
+  ArrowUpRightIcon,
+  ConnectionsIcon,
+  DiskCacheIcon,
+  type MotrixIcon,
+  PieceSizeIcon,
+  ServerConnectionsIcon,
+} from '@renderer/components/icons'
 import { SettingsSelectTrigger } from '@renderer/components/settings-kit/settings-select-trigger'
 import {
   FormControl,
@@ -14,6 +22,7 @@ import {
   SelectItem,
   SelectValue,
 } from '@renderer/components/ui/select'
+import { useByteFormat } from '@renderer/hooks/use-byte-format'
 import {
   ENGINE_PERFORMANCE_PROFILE_IDS,
   type EnginePerformanceProfile,
@@ -21,21 +30,13 @@ import {
 } from '@shared/constants/engine-performance-profiles'
 import { getDownloadPerformanceUrl } from '@shared/external-urls'
 import { MAX_CONNECTIONS_PER_SERVER } from '@shared/schemas/engine-settings'
-import {
-  ArrowUpRightIcon,
-  DatabaseIcon,
-  type LucideIcon,
-  RulerIcon,
-  ServerIcon,
-  SplitIcon,
-} from 'lucide-react'
 import { type UseFormReturn, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { type DownloadsFields, MB } from './downloads-form'
 import { EngineNumberSettingRow } from './engine-number-setting-row'
 
 type PerformanceMetric = {
-  icon: LucideIcon
+  icon: MotrixIcon
   label: string
   value: number | string
 }
@@ -46,6 +47,7 @@ export function PerformanceSection({
   form: UseFormReturn<DownloadsFields>
 }) {
   const { t, i18n } = useTranslation()
+  const { formatByteQuantity } = useByteFormat()
   const performanceProfile = useWatch({
     control: form.control,
     name: 'engine.performanceProfile',
@@ -62,24 +64,30 @@ export function PerformanceSection({
     selectedPerformanceValues
       ? [
           {
-            icon: SplitIcon,
+            icon: ConnectionsIcon,
             label: t('settings.downloads.performance.metrics.connections'),
             value: selectedPerformanceValues.split,
           },
           {
-            icon: ServerIcon,
+            icon: ServerConnectionsIcon,
             label: t('settings.downloads.performance.metrics.perServer'),
             value: selectedPerformanceValues.maxConnectionPerServer,
           },
           {
-            icon: RulerIcon,
+            icon: PieceSizeIcon,
             label: t('settings.downloads.performance.metrics.minimum'),
-            value: `${Math.round(selectedPerformanceValues.minSplitSize / MB)} MiB`,
+            value: formatByteQuantity(
+              Math.round(selectedPerformanceValues.minSplitSize / MB),
+              'MiB'
+            ),
           },
           {
-            icon: DatabaseIcon,
+            icon: DiskCacheIcon,
             label: t('settings.downloads.performance.metrics.cache'),
-            value: `${Math.round(selectedPerformanceValues.diskCache / MB)} MiB`,
+            value: formatByteQuantity(
+              Math.round(selectedPerformanceValues.diskCache / MB),
+              'MiB'
+            ),
           },
         ]
       : null
@@ -180,7 +188,7 @@ export function PerformanceSection({
                   <div className="grid grid-cols-4 overflow-hidden rounded-md border border-border bg-background/70">
                     {performanceMetrics.map(({ icon: Icon, label, value }) => (
                       <div
-                        className="flex min-w-0 items-center gap-2 px-2.5 py-2 [&:not(:first-child)]:border-l [&:not(:first-child)]:border-border"
+                        className="flex min-w-0 items-center gap-2 px-2.5 py-2 [&:not(:first-child)]:border-s [&:not(:first-child)]:border-border"
                         key={label}
                       >
                         <Icon
@@ -249,10 +257,10 @@ export function PerformanceSection({
             labelKey="settings.downloads.performance.minSplitSize"
             descKey="settings.downloads.performance.minSplitSizeDesc"
             presets={[
-              { label: '1 MiB', value: 1 },
-              { label: '4 MiB', value: 4 },
-              { label: '10 MiB', value: 10 },
-              { label: '20 MiB', value: 20 },
+              { label: formatByteQuantity(1, 'MiB'), value: 1 },
+              { label: formatByteQuantity(4, 'MiB'), value: 4 },
+              { label: formatByteQuantity(10, 'MiB'), value: 10 },
+              { label: formatByteQuantity(20, 'MiB'), value: 20 },
             ]}
           />
           <EngineNumberSettingRow
@@ -261,9 +269,9 @@ export function PerformanceSection({
             labelKey="settings.downloads.disk.diskCache"
             descKey="settings.downloads.disk.diskCacheDesc"
             presets={[
-              { label: '16 MiB', value: 16 },
-              { label: '32 MiB', value: 32 },
-              { label: '64 MiB', value: 64 },
+              { label: formatByteQuantity(16, 'MiB'), value: 16 },
+              { label: formatByteQuantity(32, 'MiB'), value: 32 },
+              { label: formatByteQuantity(64, 'MiB'), value: 64 },
             ]}
           />
         </div>

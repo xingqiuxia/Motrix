@@ -1,3 +1,4 @@
+import { ChevronDownIcon } from '@renderer/components/icons'
 import { Button } from '@renderer/components/ui/button'
 import {
   DropdownMenu,
@@ -9,11 +10,8 @@ import {
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { useByteFormat } from '@renderer/hooks/use-byte-format'
 import type { TransferStatsState } from '@renderer/hooks/use-transfer-stats'
-
 import { cn } from '@renderer/lib/utils'
 import type { TransferRangeStats } from '@shared/types/stats'
-import { formatBytes as formatByteCount } from '@shared/utils/format-bytes'
-import { ChevronDown } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { KpiNumber } from '../components/kpi-number'
@@ -56,7 +54,7 @@ function RangeDropdown({ scope, disabled, onScopeChange }: RangeControlProps) {
         }
       >
         <span>{selectedLabel}</span>
-        <ChevronDown aria-hidden className="size-3" />
+        <ChevronDownIcon aria-hidden className="size-3" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="min-w-32">
         <DropdownMenuRadioGroup
@@ -102,7 +100,7 @@ function TransferBar({ range }: { range: TransferRangeStats }) {
       {upload > 0n ? (
         <div
           data-testid="transfer-upload-segment"
-          className="h-full rounded-sm"
+          className="h-full rounded-sm transition-[width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
           style={{
             width: `${uploadPercent}%`,
             background: 'var(--color-up)',
@@ -112,7 +110,7 @@ function TransferBar({ range }: { range: TransferRangeStats }) {
       {download > 0n ? (
         <div
           data-testid="transfer-download-segment"
-          className="h-full rounded-sm"
+          className="h-full rounded-sm transition-[width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
           style={{
             width: `${downloadPercent}%`,
             background: 'var(--color-down)',
@@ -140,7 +138,7 @@ function DirectionMetric({
     <div
       className={cn(
         'min-w-0',
-        align === 'right' && 'text-right',
+        align === 'right' && 'text-end',
         inline && 'flex items-baseline justify-between gap-2'
       )}
     >
@@ -204,10 +202,10 @@ function DirectionBreakdown({
         data-testid="transfer-direction-values"
         className="flex w-full justify-between"
       >
-        <div className="text-left font-medium text-foreground text-sm">
+        <div className="text-start font-medium text-foreground text-sm">
           <KpiNumber value={formatBytes(range.uploadBytes)} variant="compact" />
         </div>
-        <div className="text-right font-medium text-foreground text-sm">
+        <div className="text-end font-medium text-foreground text-sm">
           <KpiNumber
             value={formatBytes(range.downloadBytes)}
             variant="compact"
@@ -227,7 +225,7 @@ function coverageCaption({
   scope: TransferScope
   range: TransferRangeStats
   locale: string
-  translate: (key: string, values?: Record<string, string>) => string
+  translate: (key: string, values: Record<string, string>) => string
 }): string | null {
   if (scope === 'today') {
     if (range.coverageStartedAt <= range.startedAt) return null
@@ -283,7 +281,7 @@ export function TransferTile({
   viewport,
   className,
 }: TransferTileProps) {
-  const { unitSystem } = useByteFormat()
+  const { formatBytes } = useByteFormat()
 
   const { t, i18n } = useTranslation()
   const [scope, setScope] = useState<TransferScope>('today')
@@ -295,8 +293,7 @@ export function TransferTile({
   const range = snapshot?.[scope]
   const totalIsZero = range ? parseByteCount(range.totalBytes) === 0n : false
   const formattedTotal = range
-    ? formatByteCount(range.totalBytes, {
-        unitSystem,
+    ? formatBytes(range.totalBytes, {
         decimals: compact ? 1 : 2,
       })
     : null
@@ -358,7 +355,7 @@ export function TransferTile({
             className={cn(widthOne ? 'w-full' : 'self-start')}
             onClick={state.retry}
           >
-            {t('panel.dashboard.transfer.retry')}
+            {t('common.retry')}
           </Button>
         </div>
       ) : range ? (

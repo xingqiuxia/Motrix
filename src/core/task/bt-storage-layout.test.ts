@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
+import { encode } from '@motrix/torrent'
 import { createBtStoragePlan } from '@test-utils/legacy-bt-storage'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import {
   buildFinalOutputFilePaths,
   createBtDirectStoragePlan,
@@ -115,9 +116,13 @@ describe('legacy BT indexed storage layout', () => {
 })
 
 describe('direct BT storage layout', () => {
-  it('writes a single file at its chosen final name from the start', async () => {
+  it('separates single-file payloads from engine metadata at their chosen final name', async () => {
     const parsed = await parseBtFileLayout(singleFileTorrent('original.iso'))
-    const plan = createBtDirectStoragePlan('/downloads/chosen.iso', parsed)
+    const plan = createBtDirectStoragePlan(
+      '/downloads/chosen.iso',
+      parsed,
+      '/metadata/task.torrent'
+    )
     expect(plan).toEqual({
       layout: {
         version: 2,
@@ -126,9 +131,17 @@ describe('direct BT storage layout', () => {
         multiFile: false,
         finalized: false,
       },
-      saveDir: '/downloads',
+      saveDir: '/metadata/task.torrent.state',
+      outputRoot: '/downloads',
       outputFilePaths: [{ fileIndex: 0, relativePath: 'chosen.iso' }],
     })
+  })
+
+  it('requires durable metadata before placing a single-file engine task', async () => {
+    const parsed = await parseBtFileLayout(singleFileTorrent('original.iso'))
+    expect(() =>
+      createBtDirectStoragePlan('/downloads/chosen.iso', parsed)
+    ).toThrow('BT requires a durable torrent metadata path')
   })
 
   it('separates multi-file payloads from engine control files', async () => {
@@ -149,4 +162,87 @@ describe('direct BT storage layout', () => {
     ])
     expect(plan.layout).not.toHaveProperty('workspacePath')
   })
+})
+
+it.each([
+  '../escape',
+  'safe/nested',
+  'safe\\nested',
+  '..',
+  '.',
+  '',
+  'a\nb',
+  'a\rb',
+  'a\tb',
+  'a\u007fb',
+])(
+  'rejects unsafe original path component %j before joining paths',
+  async (component) => {
+    const metadata = encode({
+      info: {
+        name: 'root',
+        files: [{ length: 0, path: [component] }],
+        'piece length': 16384,
+        pieces: new Uint8Array(),
+      },
+    })
+    await expect(parseBtFileLayout(metadata)).rejects.toThrow()
+  }
+)
+
+describe('Windows torrent device names', () => {
+  const platform = Object.getOwnPropertyDescriptor(
+    process,
+    'platform'
+  ) as PropertyDescriptor
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', platform)
+  })
+
+  it.each([
+    'COM1',
+    'com9.txt',
+    'COM¹.txt',
+    'COM²',
+    'COM³.bin',
+    'LPT¹',
+    'lpt².bin',
+    'LPT³',
+    'NUL.tar.gz',
+  ])(
+    'rejects reserved name %s at the root and within a multi-file path',
+    async (name) => {
+      Object.defineProperty(process, 'platform', {
+        ...platform,
+        value: 'win32',
+      })
+      await expect(parseBtFileLayout(singleFileTorrent(name))).rejects.toThrow(
+        'Invalid torrent name'
+      )
+      const metadata = encode({
+        info: {
+          name: 'root',
+          files: [{ length: 0, path: ['nested', name] }],
+          'piece length': 16384,
+          pieces: new Uint8Array(),
+        },
+      })
+      await expect(parseBtFileLayout(metadata)).rejects.toThrow(
+        'Invalid torrent file path'
+      )
+    }
+  )
+
+  it.each(['COM10.txt', 'COM¹-not-device.txt', 'report.LPT²', 'COM⁴.txt'])(
+    'preserves ordinary filename %s',
+    async (name) => {
+      Object.defineProperty(process, 'platform', {
+        ...platform,
+        value: 'win32',
+      })
+      expect(
+        (await parseBtFileLayout(singleFileTorrent(name))).torrentRootName
+      ).toBe(name)
+    }
+  )
 })

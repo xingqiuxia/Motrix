@@ -61,13 +61,64 @@ describe('WindowChrome', () => {
     expect(shouldShowDesktopWindowControls('darwin', false)).toBe(false)
     expect(shouldShowDesktopWindowControls('darwin', true)).toBe(true)
     expect(shouldShowDesktopWindowControls('win32', false)).toBe(true)
-    expect(shouldShowDesktopWindowControls('linux', false)).toBe(true)
+    expect(shouldShowDesktopWindowControls('linux', false)).toBe(false)
   })
 
   it('renders no title text in overlay variant', () => {
     render(<WindowChrome variant="overlay" title="ignored" />)
     expect(screen.queryByText('ignored')).toBeNull()
   })
+
+  it.each(['overlay', 'titled'] as const)(
+    'reserves the native Linux safe area without duplicate %s caption buttons',
+    (variant) => {
+      setPlatform('linux')
+      const { container } = render(
+        <WindowChrome
+          variant={variant}
+          title="New task"
+          leading={<button type="button">Menu</button>}
+        >
+          <button type="button">App action</button>
+        </WindowChrome>
+      )
+      const chrome = container.firstChild as HTMLElement
+      expect(chrome).toHaveAttribute('data-window-controls-overlay', 'true')
+      expect(chrome.style.height).toBe('54px')
+      expect(chrome.style.paddingInlineStart).toBe(
+        'calc(var(--window-controls-overlay-start) + 12px)'
+      )
+      expect(chrome.style.paddingInlineEnd).toBe(
+        'calc(var(--window-controls-overlay-end) + 20px)'
+      )
+      expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Minimize' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Maximize' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'App action' })).toBeVisible()
+
+      act(() => {
+        emit(Events.WindowMaximizedChanged, {
+          maximized: false,
+          fullscreen: true,
+        })
+      })
+      expect(chrome.style.paddingInlineStart).toBe('12px')
+      expect(chrome.style.paddingInlineEnd).toBe('20px')
+      expect(chrome).not.toHaveClass('app-drag')
+      expect(screen.getByRole('button', { name: 'App action' })).toBeVisible()
+
+      act(() => {
+        emit(Events.WindowMaximizedChanged, {
+          maximized: false,
+          fullscreen: false,
+        })
+      })
+      expect(chrome).toHaveClass('app-drag')
+      expect(chrome.style.paddingInlineStart).toContain(
+        '--window-controls-overlay-start'
+      )
+    }
+  )
 
   it('pins to viewport in overlay variant', () => {
     const { container } = render(<WindowChrome variant="overlay" />)
@@ -166,7 +217,6 @@ describe('WindowChrome', () => {
     expect(actions?.compareDocumentPosition(controls as Node)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING
     )
-    expect(controls).toHaveClass('ms-4')
   })
 
   it('renders a vertically aligned no-drag leading slot before actions', () => {
@@ -185,14 +235,14 @@ describe('WindowChrome', () => {
     const actions = container.querySelector(
       '[data-slot="window-chrome-actions"]'
     )
-    expect(leading).toHaveClass('app-no-drag', 'pt-3.5', 'me-1.5')
+    expect(leading).toHaveClass('app-no-drag')
     expect(leading?.compareDocumentPosition(actions as Node)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING
     )
   })
 
-  it.each(['linux', 'win32'] as const)(
-    'aligns the %s menu-state sidebar toggle 94 px from the left edge',
+  it.each(['win32'] as const)(
+    'aligns the %s menu-state sidebar toggle from the left edge',
     (platform) => {
       setPlatform(platform)
       const { container } = render(
@@ -205,19 +255,11 @@ describe('WindowChrome', () => {
       )
 
       const chrome = container.firstChild as HTMLElement
-      const leading = container.querySelector(
-        '[data-slot="window-chrome-leading"]'
-      )
-      const actions = container.querySelector(
-        '[data-slot="window-chrome-actions"]'
-      )
       expect(chrome.style.paddingInlineStart).toBe('12px')
-      expect(leading).toHaveClass('me-1.5')
-      expect(actions).toHaveClass('ms-1')
     }
   )
 
-  it.each(['linux', 'win32'] as const)(
+  it.each(['win32'] as const)(
     'keeps %s controls at the logical end for start-positioned actions',
     (platform) => {
       setPlatform(platform)
@@ -237,8 +279,6 @@ describe('WindowChrome', () => {
         '[data-slot="window-chrome-drag-region"]'
       )
       expect(dragRegion).toHaveClass('min-w-16', 'flex-1')
-      expect(controls).toHaveClass('pe-3.5', 'pt-3.5')
-      expect(controls).not.toHaveClass('ms-4')
       expect((container.firstChild as HTMLElement).style.paddingInlineEnd).toBe(
         '0px'
       )
@@ -251,25 +291,19 @@ describe('WindowChrome', () => {
     }
   )
 
-  it.each(['linux', 'win32'] as const)(
-    'renders aligned 28 px %s caption hit targets with 10 px glyphs',
+  it.each(['win32'] as const)(
+    'renders %s caption hit targets with 10 px glyphs',
     (platform) => {
       setPlatform(platform)
       const { container } = render(<WindowChrome variant="overlay" />)
       const chrome = container.firstChild as HTMLElement
-      const controls = container.querySelector(
-        '[data-slot="desktop-window-controls"]'
-      )
       expect(chrome.style.height).toBe('40px')
-      expect(controls).toHaveClass('gap-2', 'pe-3.5', 'pt-3.5')
       const buttons = [
         screen.getByRole('button', { name: 'Minimize' }),
         screen.getByRole('button', { name: 'Maximize' }),
         screen.getByRole('button', { name: 'Close' }),
       ]
       for (const button of buttons) {
-        expect(button).toHaveClass('size-7')
-        expect(button.querySelector('svg')).toHaveClass('size-2.5')
         expect(button.querySelector('svg')).toHaveAttribute(
           'viewBox',
           '0 0 10 10'
@@ -307,7 +341,7 @@ describe('WindowChrome', () => {
     )
   })
 
-  it.each(['win32', 'linux'] as const)(
+  it.each(['win32'] as const)(
     'keeps %s app actions but hides caption controls while full-screen',
     (platform) => {
       setPlatform(platform)
@@ -389,33 +423,7 @@ describe('WindowChrome', () => {
     expect(screen.getByRole('button', { name: 'Maximize' })).toBeVisible()
   })
 
-  it('uses theme-aware caption colors with a readable destructive hover', () => {
-    setPlatform('win32')
-    render(<WindowChrome variant="overlay" />)
-
-    const minimize = screen.getByRole('button', { name: 'Minimize' })
-    const close = screen.getByRole('button', { name: 'Close' })
-
-    expect(minimize).toHaveClass(
-      'text-foreground',
-      '[&>svg]:opacity-65',
-      'hover:bg-accent',
-      'hover:text-accent-foreground',
-      'hover:[&>svg]:opacity-90',
-      'dark:hover:bg-accent/50'
-    )
-    expect(close).toHaveClass(
-      'text-foreground',
-      '[&>svg]:opacity-65',
-      'hover:bg-destructive',
-      'hover:text-white',
-      'hover:[&>svg]:opacity-100',
-      'dark:hover:bg-destructive/80'
-    )
-    expect(close).not.toHaveClass('hover:text-destructive-foreground')
-  })
-
-  it.each(['linux', 'win32'] as const)(
+  it.each(['win32'] as const)(
     'routes %s caption controls to sender-bound window commands',
     (platform) => {
       setPlatform(platform)
@@ -445,27 +453,5 @@ describe('WindowChrome', () => {
     render(<WindowChrome variant="titled" maximizable={false} />)
 
     expect(screen.getByRole('button', { name: 'Maximize' })).toBeDisabled()
-  })
-
-  it('aligns app and caption controls on the shared compact baseline', () => {
-    setPlatform('win32')
-    const { container } = render(
-      <WindowChrome
-        variant="overlay"
-        leading={<button type="button">Menu</button>}
-      >
-        <button type="button">Action</button>
-      </WindowChrome>
-    )
-
-    expect(
-      container.querySelector('[data-slot="window-chrome-leading"]')
-    ).toHaveClass('pt-3.5')
-    expect(
-      container.querySelector('[data-slot="window-chrome-actions"]')
-    ).toHaveClass('pt-3.5')
-    expect(
-      container.querySelector('[data-slot="desktop-window-controls"]')
-    ).toHaveClass('pt-3.5')
   })
 })

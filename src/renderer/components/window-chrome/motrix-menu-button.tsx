@@ -1,3 +1,4 @@
+import { ArrowLeftIcon, ChevronRightIcon } from '@renderer/components/icons'
 import { Button } from '@renderer/components/ui/button'
 import {
   DropdownMenu,
@@ -18,11 +19,11 @@ import { WebMenuButton } from '@renderer/features/application-menu/web-menu-butt
 import { useApplicationMenu } from '@renderer/hooks/use-application-menu'
 import { useSelectedTask } from '@renderer/hooks/use-selected-task'
 import { transport } from '@renderer/lib/transport'
+import { WINDOW_CONTROLS_OVERLAY_HEIGHT } from '@shared/constants/window-chrome'
 import type {
   ApplicationMenuNode,
   ExecuteApplicationMenuItemRequest,
 } from '@shared/schemas/application-menu'
-import { ArrowLeft, ChevronRight } from 'lucide-react'
 import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
@@ -170,7 +171,7 @@ function MenuTree({ items, queueExecution, enterSubmenu }: MenuTreeProps) {
           onClick={() => enterSubmenu(item)}
         >
           <ItemLabel item={item} />
-          <ChevronRight className="ms-auto size-3" />
+          <ChevronRightIcon className="ms-auto size-3" />
         </DropdownMenuItem>
       )
       continue
@@ -265,7 +266,6 @@ function ElectronMotrixMenuButton() {
       pendingExecution.current = null
       restoreFocusRef.current = false
       setOpen(false)
-      setStack([])
       setNarrow(small.matches)
     }
     const hide = () => {
@@ -367,7 +367,7 @@ function ElectronMotrixMenuButton() {
             variant="ghost"
             size="xs"
             aria-label={t('menu.app.title')}
-            className="app-no-drag h-7 w-[72px] gap-1 bg-transparent pl-2 pr-1 hover:bg-accent"
+            className="app-no-drag h-7 w-[72px] gap-1 bg-transparent ps-2 pe-1 hover:bg-accent"
             onPointerDownCapture={() => {
               previousFocusRef.current =
                 document.activeElement instanceof HTMLElement
@@ -397,6 +397,12 @@ function ElectronMotrixMenuButton() {
       <DropdownMenuContent
         ref={contentRef}
         align="start"
+        sideOffset={
+          transport.platform === 'linux'
+            ? ({ anchor }) =>
+                (WINDOW_CONTROLS_OVERLAY_HEIGHT - anchor.height) / 2 + 4
+            : undefined
+        }
         onKeyDownCapture={(event) => {
           if (narrow && stack.length && event.key === 'ArrowLeft') {
             event.preventDefault()
@@ -419,7 +425,7 @@ function ElectronMotrixMenuButton() {
               closeOnClick={false}
               onClick={() => setStack((items) => items.slice(0, -1))}
             >
-              <ArrowLeft className="size-3" />
+              <ArrowLeftIcon className="size-3" />
               {t('applicationMenu.back')}
             </DropdownMenuItem>
             <DropdownMenuSeparator />

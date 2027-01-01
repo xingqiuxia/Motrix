@@ -16,7 +16,9 @@ import {
   parseSha256Sums,
   resolveExtractCommand,
   resolveHostKey,
+  resolveTarCommand,
   run,
+  runWriteLock,
   selectKeys,
   sha256Hex,
   verifyDigest,
@@ -108,6 +110,12 @@ describe('parseSha256Sums', () => {
 })
 
 describe('parseArgs', () => {
+  it('selects the requested target when pnpm forwards its leading separator', () => {
+    const args = parseArgs(['--', '--platform', 'linux', '--arch', 'arm64'])
+    expect(
+      selectKeys(LOCK, args, { platform: 'darwin', arch: 'arm64' })
+    ).toEqual(['linux-arm64'])
+  })
   it('defaults to host mode with no flags', () => {
     expect(parseArgs([])).toEqual({
       writeLock: false,
@@ -458,6 +466,40 @@ describe('run', () => {
     expect(s.downloads).toHaveLength(0)
   })
 
+  it('fails closed when Windows ARM64 is missing from the engine lock', async () => {
+    const s = makeStub({
+      host: { platform: 'win32', arch: 'arm64' },
+      lock: makeLock(['win32-x64']),
+    })
+    expect(await run([], s.deps)).toBe(EXIT_FAILURE)
+    expect(s.errors.join('\n')).toContain(
+      'supported desktop target win32-arm64 is missing from the lockfile'
+    )
+    expect(await run(['--platform', 'win32', '--arch', 'arm64'], s.deps)).toBe(
+      EXIT_USAGE
+    )
+    expect(s.downloads).toHaveLength(0)
+  })
+
+  it('installs the pinned Windows ARM64 binary without an x64 fallback', async () => {
+    const s = makeStub({
+      host: { platform: 'win32', arch: 'arm64' },
+      lock: makeLock(['win32-x64', 'win32-arm64']),
+      archive: ARCHIVE,
+      binary: BINARY,
+    })
+    expect(await run([], s.deps)).toBe(EXIT_OK)
+    expect(s.downloads).toEqual([
+      'https://github.com/motrixapp/aria2/releases/download/v1/aria2c-1-win32-arm64.zip',
+    ])
+    expect(
+      s.files.get(path.join('/extra', 'win32', 'arm64', 'aria2c.exe'))
+    ).toEqual(BINARY)
+    expect(s.files.has(path.join('/extra', 'win32', 'x64', 'aria2c.exe'))).toBe(
+      false
+    )
+  })
+
   it('--all installs every lockfile key', async () => {
     const s = makeStub({
       lock: makeLock(['darwin-arm64', 'linux-x64', 'win32-x64']),
@@ -510,26 +552,144 @@ describe('run', () => {
   })
 })
 
+describe('runWriteLock', () => {
+  const version = '1.37.0-motrix.19'
+  const files = [
+    `aria2c-${version}-darwin-arm64.tar.gz`,
+    `aria2c-${version}-darwin-x64.tar.gz`,
+    `aria2c-${version}-win32-arm64.zip`,
+    `aria2c-${version}-win32-x64.zip`,
+    `aria2c-${version}-win32-ia32.zip`,
+    `aria2c-${version}-linux-x64.tar.gz`,
+    `aria2c-${version}-linux-arm64.tar.gz`,
+    `aria2c-${version}-linux-armv7l.tar.gz`,
+  ]
+
+  it.each([true, false])(
+    'requires a verified Windows ARM64 archive before writing (present=%s)',
+    async (includeArm64) => {
+      const archive = Buffer.from('verified archive')
+      const binary = Buffer.from('verified binary')
+      const stub = makeStub({ archive, binary })
+      const sums = files
+        .filter((file) => includeArm64 || !file.endsWith('win32-arm64.zip'))
+        .map((file) => `${sha256Hex(archive)}  ${file}`)
+        .join('\n')
+      const writes: Array<{ assets: Record<string, unknown> }> = []
+      const deps = {
+        ...stub.deps,
+        download: async (url: string) =>
+          url.endsWith('/SHA256SUMS') ? Buffer.from(sums) : archive,
+        writeLockFile: async (lock: { assets: Record<string, unknown> }) => {
+          writes.push(lock)
+        },
+      }
+      const result = await runWriteLock({ tag: `v${version}` }, null, deps)
+      expect(result).toBe(includeArm64 ? EXIT_OK : EXIT_FAILURE)
+      if (includeArm64) {
+        expect(writes).toHaveLength(1)
+        expect(Object.keys(writes[0].assets)).toHaveLength(8)
+        expect(writes[0].assets['win32-arm64']).toEqual({
+          file: `aria2c-${version}-win32-arm64.zip`,
+          bin: 'aria2c.exe',
+          archiveSha256: sha256Hex(archive),
+          binarySha256: sha256Hex(binary),
+        })
+      } else {
+        expect(writes).toEqual([])
+        expect(stub.errors.join('\n')).toContain(
+          `SHA256SUMS is missing aria2c-${version}-win32-arm64.zip`
+        )
+      }
+    }
+  )
+})
+
 // A1 — GNU tar (Linux) cannot read a .zip, so extraction must dispatch by
 // extension: .zip prefers unzip (falls back to tar only when unzip is absent),
-// .tar.gz always uses `tar -xzf`.
+// .tar.gz always uses `tar -xzf`. On Windows, prefer `%SystemRoot%\System32\tar.exe`
+// so Git for Windows bash does not shadow it with MSYS GNU tar.
+describe('resolveTarCommand', () => {
+  it('returns bare tar on non-Windows platforms', () => {
+    expect(resolveTarCommand({ platform: 'linux' })).toBe('tar')
+    expect(resolveTarCommand({ platform: 'darwin' })).toBe('tar')
+  })
+
+  it('prefers System32 tar.exe on Windows when present', () => {
+    expect(
+      resolveTarCommand({
+        platform: 'win32',
+        systemRoot: 'C:\\Windows',
+        fileExists: (p: string) => p === 'C:\\Windows\\System32\\tar.exe',
+      })
+    ).toBe('C:\\Windows\\System32\\tar.exe')
+    expect(
+      resolveTarCommand({
+        platform: 'win32',
+        systemRoot: 'D:\\Win',
+        fileExists: (p: string) => p === 'D:\\Win\\System32\\tar.exe',
+      })
+    ).toBe('D:\\Win\\System32\\tar.exe')
+  })
+
+  it('falls back to bare tar on Windows if System32 tar.exe is absent', () => {
+    expect(
+      resolveTarCommand({
+        platform: 'win32',
+        systemRoot: 'C:\\Windows',
+        fileExists: () => false,
+      })
+    ).toBe('tar')
+  })
+})
+
 describe('resolveExtractCommand', () => {
   it('uses unzip -o for .zip when unzip is available', () => {
     expect(
-      resolveExtractCommand('/w/a.zip', '/dest', { unzipAvailable: true })
+      resolveExtractCommand('/w/a.zip', '/dest', {
+        unzipAvailable: true,
+        platform: 'linux',
+      })
     ).toEqual({ command: 'unzip', args: ['-o', '/w/a.zip', '-d', '/dest'] })
   })
 
   it('falls back to tar -xf for .zip when unzip is unavailable', () => {
     expect(
-      resolveExtractCommand('/w/a.zip', '/dest', { unzipAvailable: false })
+      resolveExtractCommand('/w/a.zip', '/dest', {
+        unzipAvailable: false,
+        platform: 'linux',
+      })
     ).toEqual({ command: 'tar', args: ['-xf', '/w/a.zip', '-C', '/dest'] })
   })
 
   it('uses tar -xzf for .tar.gz regardless of unzip', () => {
     expect(
-      resolveExtractCommand('/w/a.tar.gz', '/dest', { unzipAvailable: true })
+      resolveExtractCommand('/w/a.tar.gz', '/dest', {
+        unzipAvailable: true,
+        platform: 'linux',
+      })
     ).toEqual({ command: 'tar', args: ['-xzf', '/w/a.tar.gz', '-C', '/dest'] })
+  })
+
+  it('uses Windows System32 tar.exe for .zip and .tar.gz on win32', () => {
+    const winOpts = {
+      unzipAvailable: false,
+      platform: 'win32',
+      systemRoot: 'C:\\Windows',
+      fileExists: (p: string) => p === 'C:\\Windows\\System32\\tar.exe',
+    }
+    expect(
+      resolveExtractCommand('C:\\temp\\a.zip', 'C:\\temp', winOpts)
+    ).toEqual({
+      command: 'C:\\Windows\\System32\\tar.exe',
+      args: ['-xf', 'C:\\temp\\a.zip', '-C', 'C:\\temp'],
+    })
+    expect(
+      resolveExtractCommand('C:\\temp\\a.tar.gz', 'C:\\temp', winOpts)
+    ).toEqual({
+      command: 'C:\\Windows\\System32\\tar.exe',
+      args: ['-xzf', 'C:\\temp\\a.tar.gz', '-C', 'C:\\temp'],
+    })
   })
 })
 
@@ -560,6 +720,7 @@ describe('extractArchive (spawn dispatch)', () => {
     await extractArchive('/w/a.zip', '/dest', {
       spawn: fakeSpawn(calls),
       unzipAvailable: true,
+      platform: 'linux',
     })
     expect(calls[0].command).toBe('unzip')
   })
@@ -569,10 +730,26 @@ describe('extractArchive (spawn dispatch)', () => {
     await extractArchive('/w/a.tar.gz', '/dest', {
       spawn: fakeSpawn(calls),
       unzipAvailable: true,
+      platform: 'linux',
     })
     expect(calls[0]).toEqual({
       command: 'tar',
       args: ['-xzf', '/w/a.tar.gz', '-C', '/dest'],
+    })
+  })
+
+  it('spawns Windows System32 tar.exe for .zip on win32 when unzip is absent', async () => {
+    const calls: { command: string; args: string[] }[] = []
+    await extractArchive('C:\\temp\\a.zip', 'C:\\temp', {
+      spawn: fakeSpawn(calls),
+      unzipAvailable: false,
+      platform: 'win32',
+      systemRoot: 'C:\\Windows',
+      fileExists: (p: string) => p === 'C:\\Windows\\System32\\tar.exe',
+    })
+    expect(calls[0]).toEqual({
+      command: 'C:\\Windows\\System32\\tar.exe',
+      args: ['-xf', 'C:\\temp\\a.zip', '-C', 'C:\\temp'],
     })
   })
 
@@ -582,6 +759,7 @@ describe('extractArchive (spawn dispatch)', () => {
       extractArchive('/w/a.tar.gz', '/dest', {
         spawn: fakeSpawn(calls, 1),
         unzipAvailable: false,
+        platform: 'linux',
       })
     ).rejects.toThrow(/tar exited 1/)
   })

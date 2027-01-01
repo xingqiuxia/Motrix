@@ -1,38 +1,73 @@
+import { mediaSelectionPhase } from '@shared/types/media-selection-task'
 import { type DownloadTask, TaskStatus, TaskType } from '@shared/types/task'
-import { getTransferMetrics, isMediaTask } from '@shared/utils/media-progress'
+import {
+  getOutputSize,
+  getTransferMetrics,
+  isMediaProcessing,
+  isMediaTask,
+} from '@shared/utils/media-progress'
+
+/** Until the media file is finalized, the Size column shows the known transfer total. */
+export function getTaskSize(task: DownloadTask): number | null {
+  if (mediaSelectionPhase(task)) return null
+  const outputBytes = getOutputSize(task)
+  if (outputBytes !== null || task.status === TaskStatus.Completed)
+    return outputBytes
+  return task.mediaProgress?.download.totalBytes ?? null
+}
+
+export function isTaskSpeedApplicable(
+  task: DownloadTask,
+  field: 'downloadSpeed' | 'uploadSpeed'
+): boolean {
+  if (mediaSelectionPhase(task)) return false
+  if (isMediaTask(task)) {
+    return (
+      field === 'downloadSpeed' &&
+      task.status === TaskStatus.Downloading &&
+      task.mediaProgress?.phase === 'downloading'
+    )
+  }
+  const downloading =
+    task.status === TaskStatus.Downloading ||
+    task.status === TaskStatus.FetchingMetadata
+  if (field === 'downloadSpeed') return downloading
+  return (
+    (task.type === TaskType.Bt || task.type === TaskType.Magnet) &&
+    (downloading || task.status === TaskStatus.Seeding)
+  )
+}
 
 export function getTaskSpeed(
   task: DownloadTask,
   field: 'downloadSpeed' | 'uploadSpeed'
 ): number | null {
-  const speed = isMediaTask(task)
-    ? field === 'downloadSpeed'
-      ? getTransferMetrics(task).speedBps
-      : 0
-    : task[field]
-  return task.status === TaskStatus.Completed ||
-    task.status === TaskStatus.Finalizing ||
-    !Number.isFinite(speed) ||
-    speed <= 0
-    ? null
-    : speed
+  const speed = task[field]
+  return isTaskSpeedApplicable(task, field) &&
+    Number.isFinite(speed) &&
+    speed >= 0
+    ? speed
+    : null
+}
+
+export function isTaskEtaApplicable(task: DownloadTask): boolean {
+  return task.status === TaskStatus.Downloading && !isMediaProcessing(task)
 }
 
 export function getTaskEta(task: DownloadTask): number | null {
-  if (isMediaTask(task)) return getTransferMetrics(task).etaSec
-  return task.status === TaskStatus.Paused ||
-    task.status === TaskStatus.Completed ||
-    task.status === TaskStatus.Finalizing ||
-    !Number.isFinite(task.etaSeconds) ||
-    task.etaSeconds <= 0
-    ? null
-    : task.etaSeconds
+  if (!isTaskEtaApplicable(task)) return null
+  return getTransferMetrics(task).etaSec
 }
 
-export function getTaskConnections(task: DownloadTask): number {
-  return task.type === TaskType.Bt || task.type === TaskType.Magnet
-    ? (task.bt?.peers ?? 0)
-    : task.connections
+export function getTaskConnections(task: DownloadTask): number | null {
+  const isBt = task.type === TaskType.Bt || task.type === TaskType.Magnet
+  const active =
+    task.status === TaskStatus.Downloading ||
+    (isBt &&
+      (task.status === TaskStatus.FetchingMetadata ||
+        task.status === TaskStatus.Seeding))
+  if (!active) return null
+  return isBt ? (task.bt?.peers ?? 0) : task.connections
 }
 
 export function getTaskTimestamp(

@@ -1,49 +1,25 @@
 import { EndpointList } from '@renderer/components/settings-kit/endpoint-list'
-import { SettingsFormRow } from '@renderer/components/settings-kit/settings-form-row'
-import { SettingsSelectTrigger } from '@renderer/components/settings-kit/settings-select-trigger'
+import { SettingsDialogShell } from '@renderer/components/settings-kit/settings-dialog-shell'
+import {
+  SettingsNumberField,
+  SettingsSelectField,
+  SettingsSwitchField,
+} from '@renderer/components/settings-kit/settings-fields'
 import {
   useSettingsForm,
   useSettingsSubmit,
 } from '@renderer/components/settings-kit/use-settings-form'
-import { Button } from '@renderer/components/ui/button'
+import { useSettingsLoad } from '@renderer/components/settings-kit/use-settings-load'
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@renderer/components/ui/dialog'
-import {
-  Form,
-  FormControl,
-  FormDescription,
   FormField,
   FormItem,
   FormLabel,
   FormMessage,
 } from '@renderer/components/ui/form'
-import { Input } from '@renderer/components/ui/input'
-import {
-  ScrollArea,
-  ScrollAreaContent,
-  ScrollAreaViewport,
-  ScrollBar,
-} from '@renderer/components/ui/scroll-area'
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@renderer/components/ui/select'
 import { Separator } from '@renderer/components/ui/separator'
-import { Switch } from '@renderer/components/ui/switch'
 import { pickDirty } from '@renderer/lib/form-utils'
+import { saveSettings } from '@renderer/lib/settings-save'
 import { transport } from '@renderer/lib/transport'
-import { Commands } from '@shared/protocol/commands'
-import { Queries } from '@shared/protocol/queries'
 import {
   DEFAULT_ENGINE_SETTINGS,
   DEFAULT_NAT_SETTINGS,
@@ -54,12 +30,11 @@ import {
   stunServerInputSchema,
 } from '@shared/schemas/nat-settings'
 import type {
-  AppSettings,
   DnsResolutionMode,
   NatSettings,
   ProxySettings,
 } from '@shared/types/settings'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { SettingsCardDialogProps } from './card-types'
 import { ProxySection } from './proxy-section'
@@ -68,13 +43,9 @@ import { networkFormSchema } from './settings-form-schemas'
 export interface NetworkFields {
   proxy: ProxySettings
   nat: NatSettings
-  // Only the DNS slice of EngineSettings is edited here; the rest of the
-  // engine namespace stays with the Downloads dialog.
   engine: { dnsMode: DnsResolutionMode }
 }
 
-// Source of truth: src/shared/schemas/{proxy,nat,engine}-settings.ts.
-// Keep in sync with the corresponding DEFAULT_* exports.
 const DEFAULTS: NetworkFields = {
   proxy: { ...DEFAULT_PROXY_SETTINGS },
   nat: { ...DEFAULT_NAT_SETTINGS },
@@ -83,9 +54,9 @@ const DEFAULTS: NetworkFields = {
 
 const NAT_PROTOCOL_OPTIONS = [
   { label: 'auto', value: 'auto' },
-  { label: 'pcp', value: 'pcp' },
-  { label: 'natpmp', value: 'natpmp' },
-  { label: 'upnp', value: 'upnp' },
+  { label: 'PCP', value: 'pcp' },
+  { label: 'NAT-PMP', value: 'natpmp' },
+  { label: 'UPnP', value: 'upnp' },
 ] as const satisfies ReadonlyArray<{
   label: string
   value: NatSettings['preferredProtocol']
@@ -95,10 +66,33 @@ export function NetworkDialog({
   open,
   onClose,
   labelKey,
-  descKey,
 }: SettingsCardDialogProps) {
   const { t } = useTranslation()
   const form = useSettingsForm<NetworkFields>(networkFormSchema, DEFAULTS)
+  const diagnosticSwitches = form.watch([
+    'nat.natTypeDetectionEnabled',
+    'nat.portReachabilityCheckEnabled',
+    'nat.autoDiagnostic',
+  ])
+  const [revealedDiagnosticFields, setRevealedDiagnosticFields] = useState({
+    stun: false,
+    ports: false,
+    interval: false,
+  })
+  const natErrors = form.formState.errors.nat
+  const stunFieldsInvalid = Boolean(natErrors?.stunServers)
+  const portFieldsInvalid = Boolean(natErrors?.portCheckerEndpoints)
+  const intervalInvalid = Boolean(natErrors?.diagnosticIntervalSec)
+
+  useEffect(() => {
+    if (stunFieldsInvalid || portFieldsInvalid || intervalInvalid) {
+      setRevealedDiagnosticFields((previous) => ({
+        stun: previous.stun || stunFieldsInvalid,
+        ports: previous.ports || portFieldsInvalid,
+        interval: previous.interval || intervalInvalid,
+      }))
+    }
+  }, [stunFieldsInvalid, portFieldsInvalid, intervalInvalid])
 
   const dnsModeOptions = [
     { value: 'auto', label: t('settings.network.dns.modeAuto') },
@@ -106,390 +100,210 @@ export function NetworkDialog({
     { value: 'engine', label: t('settings.network.dns.modeEngine') },
   ] as const
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: form is stable
-  useEffect(() => {
-    let cancelled = false
-    transport
-      .invoke(Queries.GetSettings)
-      .then((data) => {
-        if (cancelled) return
-        const all = data as AppSettings | undefined
-        if (all?.proxy && all?.nat) {
-          form.reset({
-            proxy: all.proxy,
-            nat: all.nat,
-            engine: {
-              dnsMode: all.engine?.dnsMode ?? DEFAULT_ENGINE_SETTINGS.dnsMode,
-            },
-          })
-        }
-      })
-      .catch(() => {
-        /* keep defaults */
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [])
+  const natProtocolOptions = NAT_PROTOCOL_OPTIONS.map((option) => ({
+    ...option,
+    label:
+      option.value === 'auto'
+        ? t('settings.network.nat.automatic')
+        : option.label,
+  }))
+
+  const load = useSettingsLoad((all) => {
+    if (!all?.proxy || !all.nat) throw new Error('Missing settings baseline')
+    form.reset({
+      proxy: all.proxy,
+      nat: all.nat,
+      engine: {
+        dnsMode: all.engine?.dnsMode ?? DEFAULT_ENGINE_SETTINGS.dnsMode,
+      },
+    })
+  })
 
   const onSubmit = useSettingsSubmit(form, async (values) => {
+    if (!load.ready) return
     // biome-ignore lint/suspicious/noExplicitAny: dirtyFields shape doesn't fit DirtyTree; cast is safe
     const dirty = pickDirty(values, form.formState.dirtyFields as any)
     if (!dirty) {
       onClose()
       return
     }
-    await transport.invoke(Commands.UpdateSettings, dirty)
+    await saveSettings(dirty)
     onClose()
   })
 
   return (
-    <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
-      <DialogContent
-        className="flex max-h-[85vh] flex-col gap-0 p-0 sm:max-w-[700px]"
-        initialFocus={false}
-      >
-        <DialogHeader className="shrink-0 px-6 pt-6">
-          <DialogTitle>{t(labelKey)}</DialogTitle>
-          <DialogDescription>{t(descKey)}</DialogDescription>
-        </DialogHeader>
+    <SettingsDialogShell
+      open={open}
+      onClose={onClose}
+      title={t(labelKey)}
+      description={t('settings.network.description')}
+      form={form}
+      load={load}
+      onSubmit={onSubmit}
+    >
+      <ProxySection form={form} />
 
-        <ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <ScrollAreaViewport
-            tabIndex={-1}
-            className="min-h-0 flex-1 overscroll-contain"
-          >
-            <ScrollAreaContent
-              className="px-6 py-4"
-              style={{ minWidth: '100%' }}
-            >
-              <Form {...form}>
-                <form className="space-y-4" noValidate onSubmit={onSubmit}>
-                  <ProxySection form={form} />
+      <Separator className="my-4" />
 
-                  <Separator className="my-4" />
+      <h3 className="text-sm font-semibold text-foreground">
+        {t('settings.network.dns.title')}
+      </h3>
+      <SettingsSelectField
+        control={form.control}
+        name="engine.dnsMode"
+        label={t('settings.network.dns.mode')}
+        description={t('settings.network.dns.modeDesc')}
+        items={dnsModeOptions}
+        rowClassName="flex flex-col items-stretch gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-4"
+      />
 
-                  {/* DNS resolution */}
-                  <h3 className="text-sm font-semibold text-foreground">
-                    {t('settings.network.dns.title')}
-                  </h3>
-                  <FormField
-                    control={form.control}
-                    name="engine.dnsMode"
-                    render={({ field }) => (
-                      <SettingsFormRow className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <FormLabel>
-                            {t('settings.network.dns.mode')}
-                          </FormLabel>
-                          <FormDescription className="text-xs">
-                            {t('settings.network.dns.modeDesc')}
-                          </FormDescription>
-                        </div>
-                        <FormControl>
-                          <Select
-                            items={dnsModeOptions}
-                            value={field.value}
-                            onValueChange={(value) => {
-                              if (value !== null) field.onChange(value)
-                            }}
-                          >
-                            <SettingsSelectTrigger>
-                              <SelectValue />
-                            </SettingsSelectTrigger>
-                            <SelectContent>
-                              <SelectGroup>
-                                {dnsModeOptions.map(({ label, value }) => (
-                                  <SelectItem key={value} value={value}>
-                                    {label}
-                                  </SelectItem>
-                                ))}
-                              </SelectGroup>
-                            </SelectContent>
-                          </Select>
-                        </FormControl>
-                      </SettingsFormRow>
-                    )}
-                  />
+      <Separator className="my-4" />
 
-                  <Separator className="my-4" />
+      {transport.platform !== 'web' && (
+        <>
+          <h3 className="text-sm font-semibold text-foreground">
+            {t('settings.network.nat.title')}
+          </h3>
 
-                  {/* NAT mapping */}
-                  <h3 className="text-sm font-semibold text-foreground">
-                    {t('settings.network.nat.title')}
-                  </h3>
+          <SettingsSwitchField
+            control={form.control}
+            name="nat.enabled"
+            label={t('settings.network.nat.enable')}
+            description={t('settings.network.nat.enableDesc')}
+          />
 
-                  <FormField
-                    control={form.control}
-                    name="nat.enabled"
-                    render={({ field }) => (
-                      <SettingsFormRow>
-                        <div className="space-y-1">
-                          <FormLabel>
-                            {t('settings.network.nat.enable')}
-                          </FormLabel>
-                          <FormDescription className="text-xs">
-                            {t('settings.network.nat.enableDesc')}
-                          </FormDescription>
-                        </div>
-                        <FormControl>
-                          <Switch
-                            checked={field.value}
-                            onCheckedChange={field.onChange}
-                          />
-                        </FormControl>
-                      </SettingsFormRow>
-                    )}
-                  />
+          <SettingsSelectField
+            control={form.control}
+            name="nat.preferredProtocol"
+            label={t('settings.network.nat.preferredProtocol')}
+            items={natProtocolOptions}
+            triggerClassName="w-30"
+          />
 
-                  <FormField
-                    control={form.control}
-                    name="nat.preferredProtocol"
-                    render={({ field }) => (
-                      <SettingsFormRow>
-                        <FormLabel>
-                          {t('settings.network.nat.preferredProtocol')}
-                        </FormLabel>
-                        <FormControl>
-                          <Select
-                            items={NAT_PROTOCOL_OPTIONS}
-                            value={field.value}
-                            onValueChange={(value) => {
-                              if (value !== null) field.onChange(value)
-                            }}
-                          >
-                            <SelectTrigger className="w-30" size="sm">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectGroup>
-                                {NAT_PROTOCOL_OPTIONS.map((option) => (
-                                  <SelectItem
-                                    key={option.value}
-                                    value={option.value}
-                                  >
-                                    {option.label}
-                                  </SelectItem>
-                                ))}
-                              </SelectGroup>
-                            </SelectContent>
-                          </Select>
-                        </FormControl>
-                      </SettingsFormRow>
-                    )}
-                  />
+          <SettingsNumberField
+            control={form.control}
+            name="nat.mappingTtl"
+            label={t('settings.network.nat.mappingTtl')}
+            min={1200}
+            max={7200}
+          />
 
-                  <FormField
-                    control={form.control}
-                    name="nat.mappingTtl"
-                    render={({ field }) => (
-                      <SettingsFormRow>
-                        <FormLabel>
-                          {t('settings.network.nat.mappingTtl')}
-                        </FormLabel>
-                        <FormControl>
-                          <Input
-                            {...field}
-                            type="number"
-                            min={1200}
-                            max={7200}
-                            className="w-30 h-8"
-                            value={
-                              Number.isFinite(field.value) ? field.value : ''
-                            }
-                            onChange={(event) =>
-                              field.onChange(event.target.valueAsNumber)
-                            }
-                          />
-                        </FormControl>
-                      </SettingsFormRow>
-                    )}
-                  />
+          <Separator className="my-4" />
 
-                  <p className="text-xs text-muted-foreground">
-                    {t('settings.network.nat.btPortHint')}
-                  </p>
+          <h3 className="text-sm font-semibold text-foreground">
+            {t('settings.network.diagnostics')}
+          </h3>
+          <div className="space-y-4">
+            <div className="space-y-3">
+              <SettingsSwitchField
+                control={form.control}
+                name="nat.natTypeDetectionEnabled"
+                label={t('settings.network.stun.enable')}
+                description={t('settings.network.stun.privacyHint')}
+              />
+              <div
+                hidden={
+                  !diagnosticSwitches[0] &&
+                  !stunFieldsInvalid &&
+                  !revealedDiagnosticFields.stun
+                }
+                className="border-s border-border/60 ps-4"
+              >
+                <FormField
+                  control={form.control}
+                  name="nat.stunServers"
+                  render={() => (
+                    <FormItem className="space-y-2">
+                      <FormLabel>
+                        {t('settings.network.stun.servers')}
+                      </FormLabel>
+                      <EndpointList
+                        name="nat.stunServers"
+                        maxItems={10}
+                        itemSchema={stunServerInputSchema}
+                        placeholder="stun.example.com:3478"
+                        i18nKeys={{
+                          addButton: 'settings.network.stun.addServer',
+                          empty: 'settings.network.stun.empty',
+                        }}
+                      />
+                      <FormMessage className="basis-full text-xs" />
+                    </FormItem>
+                  )}
+                />
+              </div>
+            </div>
 
-                  <Separator className="my-4" />
+            <div className="space-y-3">
+              <SettingsSwitchField
+                control={form.control}
+                name="nat.portReachabilityCheckEnabled"
+                label={t('settings.network.reachability.enable')}
+                description={t('settings.network.reachability.privacyHint')}
+              />
+              <div
+                hidden={
+                  !diagnosticSwitches[1] &&
+                  !portFieldsInvalid &&
+                  !revealedDiagnosticFields.ports
+                }
+                className="border-s border-border/60 ps-4"
+              >
+                <FormField
+                  control={form.control}
+                  name="nat.portCheckerEndpoints"
+                  render={() => (
+                    <FormItem className="space-y-2">
+                      <FormLabel>
+                        {t('settings.network.reachability.endpoints')}
+                      </FormLabel>
+                      <EndpointList
+                        name="nat.portCheckerEndpoints"
+                        maxItems={5}
+                        itemSchema={portCheckerInputSchema}
+                        placeholder="https://example.com/check"
+                        i18nKeys={{
+                          addButton:
+                            'settings.network.reachability.addEndpoint',
+                          empty: 'settings.network.reachability.empty',
+                        }}
+                      />
+                      <FormMessage className="basis-full text-xs" />
+                    </FormItem>
+                  )}
+                />
+              </div>
+            </div>
 
-                  {/* NAT type detection (STUN) */}
-                  <h3 className="text-sm font-semibold text-foreground">
-                    {t('settings.network.stun.title')}
-                  </h3>
-                  <p className="text-xs text-muted-foreground">
-                    {t('settings.network.stun.privacyHint')}
-                  </p>
+            <Separator />
 
-                  <FormField
-                    control={form.control}
-                    name="nat.natTypeDetectionEnabled"
-                    render={({ field }) => (
-                      <SettingsFormRow>
-                        <FormLabel>
-                          {t('settings.network.stun.enable')}
-                        </FormLabel>
-                        <FormControl>
-                          <Switch
-                            checked={field.value}
-                            onCheckedChange={field.onChange}
-                          />
-                        </FormControl>
-                      </SettingsFormRow>
-                    )}
-                  />
-
-                  <FormField
-                    control={form.control}
-                    name="nat.stunServers"
-                    render={() => (
-                      <FormItem className="space-y-2">
-                        <FormLabel>
-                          {t('settings.network.stun.servers')}
-                        </FormLabel>
-                        <EndpointList
-                          name="nat.stunServers"
-                          maxItems={10}
-                          itemSchema={stunServerInputSchema}
-                          placeholder="stun.example.com:3478"
-                          i18nKeys={{
-                            addButton: 'settings.network.stun.addServer',
-                            empty: 'settings.network.stun.empty',
-                          }}
-                        />
-                        <FormMessage className="basis-full text-xs" />
-                      </FormItem>
-                    )}
-                  />
-
-                  <Separator className="my-4" />
-
-                  {/* Port reachability */}
-                  <h3 className="text-sm font-semibold text-foreground">
-                    {t('settings.network.reachability.title')}
-                  </h3>
-                  <p className="text-xs text-muted-foreground">
-                    {t('settings.network.reachability.privacyHint')}
-                  </p>
-
-                  <FormField
-                    control={form.control}
-                    name="nat.portReachabilityCheckEnabled"
-                    render={({ field }) => (
-                      <SettingsFormRow>
-                        <FormLabel>
-                          {t('settings.network.reachability.enable')}
-                        </FormLabel>
-                        <FormControl>
-                          <Switch
-                            checked={field.value}
-                            onCheckedChange={field.onChange}
-                          />
-                        </FormControl>
-                      </SettingsFormRow>
-                    )}
-                  />
-
-                  <FormField
-                    control={form.control}
-                    name="nat.portCheckerEndpoints"
-                    render={() => (
-                      <FormItem className="space-y-2">
-                        <FormLabel>
-                          {t('settings.network.reachability.endpoints')}
-                        </FormLabel>
-                        <EndpointList
-                          name="nat.portCheckerEndpoints"
-                          maxItems={5}
-                          itemSchema={portCheckerInputSchema}
-                          placeholder="https://example.com/check"
-                          i18nKeys={{
-                            addButton:
-                              'settings.network.reachability.addEndpoint',
-                            empty: 'settings.network.reachability.empty',
-                          }}
-                        />
-                        <FormMessage className="basis-full text-xs" />
-                      </FormItem>
-                    )}
-                  />
-
-                  <Separator className="my-4" />
-
-                  {/* Auto diagnostic */}
-                  <h3 className="text-sm font-semibold text-foreground">
-                    {t('settings.network.diagnostic.title')}
-                  </h3>
-
-                  <FormField
-                    control={form.control}
-                    name="nat.autoDiagnostic"
-                    render={({ field }) => (
-                      <SettingsFormRow>
-                        <FormLabel>
-                          {t('settings.network.diagnostic.enable')}
-                        </FormLabel>
-                        <FormControl>
-                          <Switch
-                            checked={field.value}
-                            onCheckedChange={field.onChange}
-                          />
-                        </FormControl>
-                      </SettingsFormRow>
-                    )}
-                  />
-
-                  <FormField
-                    control={form.control}
-                    name="nat.diagnosticIntervalSec"
-                    render={({ field }) => (
-                      <SettingsFormRow>
-                        <FormLabel>
-                          {t('settings.network.diagnostic.interval')}
-                        </FormLabel>
-                        <FormControl>
-                          <Input
-                            {...field}
-                            type="number"
-                            min={300}
-                            max={86400}
-                            className="w-30 h-8"
-                            value={
-                              Number.isFinite(field.value) ? field.value : ''
-                            }
-                            onChange={(event) =>
-                              field.onChange(event.target.valueAsNumber)
-                            }
-                          />
-                        </FormControl>
-                      </SettingsFormRow>
-                    )}
-                  />
-                </form>
-              </Form>
-            </ScrollAreaContent>
-          </ScrollAreaViewport>
-          <ScrollBar />
-        </ScrollArea>
-
-        <DialogFooter className="shrink-0 border-t border-border px-6 py-4">
-          {form.formState.errors.root?.save && (
-            <p role="alert" className="mr-auto text-xs text-destructive">
-              {form.formState.errors.root.save.message}
-            </p>
-          )}
-          <Button type="button" variant="outline" size="sm" onClick={onClose}>
-            {t('common.cancel')}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            onClick={onSubmit}
-            disabled={form.formState.isSubmitting}
-          >
-            {t('common.save')}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+            <div className="space-y-3">
+              <SettingsSwitchField
+                control={form.control}
+                name="nat.autoDiagnostic"
+                label={t('settings.network.diagnostic.enable')}
+                description={t('settings.network.diagnostic.enableDesc')}
+              />
+              <div
+                hidden={
+                  !diagnosticSwitches[2] &&
+                  !intervalInvalid &&
+                  !revealedDiagnosticFields.interval
+                }
+                className="border-s border-border/60 ps-4"
+              >
+                <SettingsNumberField
+                  control={form.control}
+                  name="nat.diagnosticIntervalSec"
+                  label={t('settings.network.diagnostic.interval')}
+                  min={300}
+                  max={86400}
+                />
+              </div>
+            </div>
+          </div>
+        </>
+      )}
+    </SettingsDialogShell>
   )
 }

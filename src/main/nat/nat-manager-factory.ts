@@ -1,6 +1,7 @@
 import { networkInterfaces } from 'node:os'
 import type { EventBus } from '@core/events/event-bus'
 import { getLogger } from '@core/logger'
+import { DiagnosticScheduler } from '@core/nat/diagnostic-scheduler'
 import { SettingsNatProvider } from '@core/nat/settings-nat-provider'
 import type { SettingsManager } from '@core/settings/settings-manager'
 import {
@@ -38,9 +39,12 @@ const NAT_ERROR_CODE_MAP = {
 export interface NatStack {
   manager: NatManager
   networkMonitor: NetworkMonitor
+  startDiagnostics: () => void
+  stopDiagnostics: () => Promise<void>
 }
 
 export function createNatManager(args: {
+  networkMonitor?: NetworkMonitor
   eventBus: EventBus
   settingsManager: SettingsManager
   isEngineReady: () => boolean
@@ -57,7 +61,7 @@ export function createNatManager(args: {
   // requires one at construction; we use a placeholder and let NatManager
   // re-instantiate when a real gateway is discovered. For Phase 1 we
   // pass the network-monitor snapshot as initial best-effort.
-  const networkMonitor = new NetworkMonitor()
+  const networkMonitor = args.networkMonitor ?? new NetworkMonitor()
   const initialSnap = networkMonitor.snapshot()
   const gatewayIp = initialSnap.gatewayIp || '192.168.1.1'
 
@@ -127,7 +131,25 @@ export function createNatManager(args: {
     isEngineReady
   )
 
-  return { manager, networkMonitor }
+  const diagnostics = new DiagnosticScheduler(
+    () => settingsManager.get().nat,
+    (signal) => manager.runDiagnostic(signal),
+    (error) =>
+      getLogger('nat').warn({ error }, 'automatic network check failed')
+  )
+  const refresh = () => diagnostics.refresh()
+  return {
+    manager,
+    networkMonitor,
+    startDiagnostics: () => {
+      eventBus.on(Events.SettingsChanged, refresh)
+      diagnostics.start()
+    },
+    stopDiagnostics: async () => {
+      eventBus.off(Events.SettingsChanged, refresh)
+      await diagnostics.stop()
+    },
+  }
 }
 
 function mapNatErrorCode(code: string): ErrorCode | string {

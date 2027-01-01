@@ -105,6 +105,12 @@ const DEFAULT_MEDIA_SETTINGS_PLAIN = {
   ffmpegBinaryPath: '',
   ffmpegStagingMB: 4096,
   ffmpegOpTimeoutSec: 1800,
+  selectBeforeDownload: false,
+  autoDownloadAfterSelectionTimeout: false,
+  ytdlpEnabled: false,
+  ytdlpBinaryPath: '',
+  ytdlpFormat: '',
+  ytdlpMaxHeight: null,
 }
 
 function migrateV5ToV6(data: Record<string, unknown>): Record<string, unknown> {
@@ -282,49 +288,6 @@ function migrateV11ToV12(
   }
 }
 
-// Inlined to avoid migrations.ts depending on @shared/schemas. Values must
-// match DEFAULT_AUTOPARSER_FILE_EXTENSION_WHITELIST in app-settings.ts.
-const DEFAULT_AUTOPARSER_WHITELIST_PLAIN = [
-  '.mp4', '.avi', '.mkv', '.mov', '.wmv', '.flv', '.webm', '.m4v',
-  '.mpg', '.mpeg', '.ts', '.rmvb',
-  '.iso', '.img', '.tar', '.tgz', '.zip', '.rar', '.7z', '.gz', '.bz2',
-  '.xz', '.zst', '.dmg',
-  '.safetensors', '.json', '.md', '.txt', '.gguf', '.ggml', '.ckpt',
-  '.pt', '.pth', '.onnx', '.bin', '.msgpack',
-]
-
-/**
- * Seeds autoparser.fileExtensionWhitelist and skipExistingFilesOnCreate.
- *
- * Numbered v14 rather than v11: the trunk shipped its own v11–v13 (magnet
- * resolve timeout, anime tracker, direct/blacklist tracker) while this
- * branch was in flight, so the autoparser migration is renumbered behind
- * the trunk's chain. Users coming from the trunk land here directly; users
- * on this branch's v11 re-run the trunk migrations first and reach it last.
- */
-function migrateV13ToV14(
-  data: Record<string, unknown>
-): Record<string, unknown> {
-  const app = (data.app ?? {}) as Record<string, unknown>
-  const autoparser = (app.autoparser ?? {}) as Record<string, unknown>
-  return {
-    ...data,
-    version: 14,
-    app: {
-      ...app,
-      skipExistingFilesOnCreate:
-        typeof app.skipExistingFilesOnCreate === 'boolean'
-          ? app.skipExistingFilesOnCreate
-          : true,
-      autoparser: {
-        fileExtensionWhitelist: Array.isArray(autoparser.fileExtensionWhitelist)
-          ? (autoparser.fileExtensionWhitelist as string[])
-          : [...DEFAULT_AUTOPARSER_WHITELIST_PLAIN],
-      },
-    },
-  }
-}
-
 function appendMissingTrackerSource(
   sources: unknown[],
   addition: TrackerSource
@@ -364,6 +327,27 @@ function migrateV12ToV13(
     ...(Object.keys(updates).length > 0
       ? { tracker: { ...tracker, ...updates } }
       : {}),
+  }
+}
+
+function migrateV13ToV14(
+  data: Record<string, unknown>
+): Record<string, unknown> {
+  const engine = (data.engine ?? {}) as Record<string, unknown>
+  if (engine.listenPort !== 6881 && engine.dhtListenPort !== 6881) {
+    return { ...data, version: 14 }
+  }
+  return {
+    ...data,
+    version: 14,
+    engine: {
+      ...engine,
+      // The old settings do not distinguish defaults from an explicit 6881
+      // choice. Replace each former default once, preserving other ports.
+      // Users can select 6881 again after this migration without losing it.
+      ...(engine.listenPort === 6881 ? { listenPort: 21301 } : {}),
+      ...(engine.dhtListenPort === 6881 ? { dhtListenPort: 26701 } : {}),
+    },
   }
 }
 

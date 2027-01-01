@@ -1,19 +1,24 @@
 import { writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import type { Page } from '@playwright/test'
 import { ADD_TASK_COLLAPSED_HEIGHT } from '../src/shared/constants/add-task'
+import { Commands } from '../src/shared/protocol/commands'
 import { Queries } from '../src/shared/protocol/queries'
 import {
   type DownloadTask,
+  TaskInstancePhase,
   TaskStatus,
   TaskType,
 } from '../src/shared/types/task'
 import {
   expect,
   findAddTaskWindow,
+  launchMotrix,
   test,
   waitForEngineReady,
 } from './fixtures/electron-app'
+import { startHttpFixture } from './fixtures/http-server'
 
 const TORRENT_ANNOUNCE = 'http://127.0.0.1:9/announce'
 
@@ -83,7 +88,7 @@ test.describe('add task', () => {
         }
       })
     const initial = await heights()
-    expect(initial.editor).toBe(100)
+    expect(initial.editor).toBe(80)
     expect(initial.natural).toBeLessThanOrEqual(initial.window)
     await textbox.focus()
     await textbox.press('ControlOrMeta+Enter')
@@ -130,15 +135,82 @@ test.describe('add task', () => {
     })
     await undo.click()
     expect(await heights()).toEqual(initial)
+    const filename = page.getByRole('textbox', { name: 'Filename' })
+    await expect(filename).toBeInViewport()
+    await filename.fill('release-2.zip')
     const advanced = page.getByRole('button', { name: 'Advanced', exact: true })
     await advanced.click()
     await expect
       .poll(() => page.evaluate(() => innerHeight))
       .toBeGreaterThan(initial.window)
+    await expect(filename).toHaveValue('release-2.zip')
     await advanced.click()
     await expect
       .poll(() => page.evaluate(() => innerHeight))
       .toBe(initial.window)
+    await expect(filename).toHaveValue('release-2.zip')
+  })
+
+  test('window stays on screen when Advanced opens and tabs switch', async ({
+    electronApp,
+    mainWindow,
+  }) => {
+    await waitForEngineReady(mainWindow)
+    await mainWindow.getByRole('button', { name: 'New task' }).click()
+    const page = await findAddTaskWindow(electronApp)
+    const urls = page.getByRole('textbox', { name: 'URLs' })
+    await expect(urls).toBeVisible()
+    // Windows screen scaling may round the height by 1 px.
+    await expect
+      .poll(async () =>
+        Math.abs(
+          (await page.evaluate(() => innerHeight)) - ADD_TASK_COLLAPSED_HEIGHT
+        )
+      )
+      .toBeLessThanOrEqual(1)
+    const native = await electronApp.browserWindow(page)
+    const bounds = () => native.evaluate((win) => win.getBounds())
+    const area = await electronApp.evaluate(
+      ({ screen }, rect) => screen.getDisplayMatching(rect).workArea,
+      await bounds()
+    )
+    const areaBottom = area.y + area.height
+    // Put the window at the very bottom of the work area.
+    await native.evaluate((win, bottom) => {
+      const { x, height } = win.getBounds()
+      win.setPosition(x, bottom - height)
+    }, areaBottom)
+    const low = await bounds()
+    const bottomGap = async () => {
+      const { y, height } = await bounds()
+      return areaBottom - (y + height)
+    }
+
+    const advanced = page.getByRole('button', { name: 'Advanced', exact: true })
+    await advanced.click()
+    await expect
+      .poll(async () => (await bounds()).height)
+      .toBeGreaterThan(low.height)
+    // It moves up only as far as needed, so it still touches the bottom.
+    await expect.poll(bottomGap).toBeGreaterThanOrEqual(-2)
+    await expect.poll(bottomGap).toBeLessThanOrEqual(2)
+    const open = await bounds()
+    expect(Math.abs(open.x - low.x)).toBeLessThanOrEqual(2)
+
+    await advanced.click()
+    await expect
+      .poll(async () => (await bounds()).height)
+      .toBeLessThan(open.height)
+    expect(Math.abs((await bounds()).y - open.y)).toBeLessThanOrEqual(2)
+
+    await page.getByText('Torrent', { exact: true }).click()
+    await expect(urls).toBeHidden()
+    await page.waitForTimeout(500)
+    expect(await bottomGap()).toBeGreaterThanOrEqual(-2)
+    await page.getByText('Links', { exact: true }).click()
+    await expect(urls).toBeVisible()
+    await page.waitForTimeout(500)
+    expect(await bottomGap()).toBeGreaterThanOrEqual(-2)
   })
 
   test('URL editor highlights tokens and keeps diagnostics aligned through wrapping, scrolling and resizing', async ({
@@ -361,6 +433,125 @@ test.describe('add task', () => {
     }
   })
 
+  test('queued magnet selections preserve an open draft and survive native window dismissal', async ({
+    userDataDir,
+    rpcPort,
+  }) => {
+    const setup = await launchMotrix({ userDataDir, rpcPort })
+    try {
+      await waitForEngineReady(await setup.firstWindow())
+    } finally {
+      await setup.close()
+    }
+    const names = ['first.bin', 'second.bin']
+    const paths = await writeTorrentFixtures(userDataDir, names)
+    const db = new DatabaseSync(path.join(userDataDir, 'motrix.db'))
+    try {
+      for (const [index, name] of names.entries()) {
+        const hash = String(index + 1).repeat(40)
+        db.prepare(`INSERT INTO tasks (motrix_id, name, task_type, created_at, updated_at, final_path, info_hash, torrent_meta_path, agg_status)
+          VALUES (?, ?, 'magnet', 1000, 1000, ?, ?, ?, ?)`).run(
+          name,
+          name,
+          userDataDir,
+          hash,
+          paths[index],
+          TaskStatus.MetadataReady
+        )
+        db.prepare(`INSERT INTO task_instances (instance_id, motrix_id, phase, status, uris, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, 1000, 1000)`).run(
+          `meta-${name}`,
+          name,
+          TaskInstancePhase.MagnetMetadataResolution,
+          TaskStatus.MetadataReady,
+          JSON.stringify([`magnet:?xt=urn:btih:${hash}`])
+        )
+      }
+    } finally {
+      db.close()
+    }
+
+    const app = await launchMotrix({ userDataDir, rpcPort })
+    try {
+      const main = await app.firstWindow()
+      await waitForEngineReady(main)
+      await main.getByRole('button', { name: 'New task' }).click()
+      const draft = await findAddTaskWindow(app)
+      const urls = draft.getByRole('textbox', { name: 'URLs' })
+      await urls.fill('https://example.com/unfinished')
+      // Reopening saved metadata emits the same host event as a fresh resolution.
+      await main.evaluate(
+        async ({ channel, names }) => {
+          for (const id of names) await window.motrix.invoke(channel, id)
+        },
+        { channel: Commands.ReopenMagnetFileSelection, names }
+      )
+      await expect(urls).toHaveValue('https://example.com/unfinished')
+      await Promise.all([
+        draft.waitForEvent('close'),
+        draft.getByRole('button', { name: 'Cancel', exact: true }).click(),
+      ])
+      const first = await findAddTaskWindow(app)
+      await expect(
+        first.getByText(names[0], { exact: true }).first()
+      ).toBeVisible()
+      const file = first.getByRole('checkbox', { name: names[0], exact: true })
+      await file.uncheck()
+      await main.evaluate(
+        ({ channel, id }) => window.motrix.invoke(channel, id),
+        { channel: Commands.ReopenMagnetFileSelection, id: names[0] }
+      )
+      await expect(file).not.toBeChecked()
+      const native = await app.browserWindow(first)
+      await Promise.all([
+        first.waitForEvent('close'),
+        native.evaluate((win) => win.close()),
+      ])
+      const second = await findAddTaskWindow(app)
+      await expect(
+        second.getByText(names[1], { exact: true }).first()
+      ).toBeVisible()
+    } finally {
+      await app.close()
+    }
+  })
+
+  test('downloads two magnets directly for one batch and restores the default on reopen', async ({
+    electronApp,
+    mainWindow,
+  }) => {
+    await waitForEngineReady(mainWindow)
+    const hashes = ['1'.repeat(40), '2'.repeat(40)]
+    await mainWindow.getByRole('button', { name: 'New task' }).click()
+    const page = await findAddTaskWindow(electronApp)
+    await page.getByRole('textbox', { name: 'URLs' }).fill(hashes.join('\n'))
+    await page
+      .getByRole('checkbox', { name: /all files from magnet links/i })
+      .check()
+    await page.getByRole('button', { name: 'Download', exact: true }).click()
+    try {
+      await expect
+        .poll(async () => {
+          const tasks = (await mainWindow.evaluate(
+            (channel) => window.motrix.invoke(channel),
+            Queries.ListTasks
+          )) as DownloadTask[]
+          return tasks
+            .filter((task) => hashes.includes(task.infoHash ?? ''))
+            .map((task) => task.instances[0]?.phase)
+        })
+        .toEqual([TaskInstancePhase.BtDownload, TaskInstancePhase.BtDownload])
+      await mainWindow.getByRole('button', { name: 'New task' }).click()
+      const reopened = await findAddTaskWindow(electronApp)
+      await reopened.getByRole('textbox', { name: 'URLs' }).fill('3'.repeat(40))
+      await expect(
+        reopened.getByRole('checkbox', { name: /all files from magnet links/i })
+      ).not.toBeChecked()
+    } finally {
+      await removeAllTasks(mainWindow)
+    }
+  })
+
   for (const { input, hash } of [
     {
       input: 'A03E3F9A05341AA336E9D9D3F06B33CDDAFE0BDC',
@@ -411,7 +602,146 @@ test.describe('add task', () => {
     })
   }
 
-  test('http url submitted via the add-task window appears in Downloads', async ({
+  async function setGlobalTemplate(mainWindow: Page) {
+    await mainWindow.evaluate(
+      (command) =>
+        window.motrix.invoke(command, {
+          pluginId: 'motrix.filename-template',
+          patch: { template: 'global-{{title}}' },
+        }),
+      Commands.UpdatePluginConfig
+    )
+  }
+
+  test('applies the saved plugin template when no filename is specified', async ({
+    electronApp,
+    mainWindow,
+    httpFixture,
+    userDataDir,
+  }) => {
+    await waitForEngineReady(mainWindow)
+    await setGlobalTemplate(mainWindow)
+    await mainWindow.getByRole('button', { name: 'New task' }).click()
+    const page = await findAddTaskWindow(electronApp)
+    await page.getByRole('textbox', { name: 'URLs' }).fill(httpFixture.fileUrl)
+    await page.getByRole('button', { name: 'Download', exact: true }).click()
+
+    const output = path.join(userDataDir, 'downloads', 'global-test.bin')
+    await expect(async () => {
+      expect(await httpFixture.verifyFile(output)).toBe(true)
+    }).toPass({ timeout: 30_000 })
+  })
+
+  test('previews and saves numbered files in link order ahead of the global template', async ({
+    electronApp,
+    mainWindow,
+    httpFixture,
+    userDataDir,
+  }, testInfo) => {
+    await waitForEngineReady(mainWindow)
+    await setGlobalTemplate(mainWindow)
+    const second = await startHttpFixture({ pathname: '/other.bin' })
+    try {
+      await mainWindow.getByRole('button', { name: 'New task' }).click()
+      const page = await findAddTaskWindow(electronApp)
+      const filename = page.getByRole('textbox', { name: 'Filename' })
+      const directory = page.getByRole('button', { name: 'Change directory' })
+      await expect(filename).toBeInViewport()
+      expect((await filename.boundingBox())!.y).toBeLessThan(
+        (await directory.boundingBox())!.y
+      )
+      await page
+        .getByRole('textbox', { name: 'URLs' })
+        .fill([httpFixture.fileUrl, second.fileUrl].join('\n'))
+      const batchRename = page.getByRole('button', { name: 'Batch rename' })
+      await expect(batchRename).toHaveAttribute('aria-pressed', 'false')
+      await batchRename.hover()
+      await expect(page.getByRole('tooltip')).toHaveText('Batch rename')
+      await batchRename.press('Space')
+      await expect(batchRename).toHaveAttribute('aria-pressed', 'true')
+      await expect(filename).toBeFocused()
+      await filename.fill('Part-.bin')
+      const download = page.getByRole('button', {
+        name: 'Download',
+        exact: true,
+      })
+      await expect(download).toBeDisabled()
+      await expect(filename).toHaveAttribute('aria-invalid', 'true')
+      await page.getByRole('button', { name: 'Filename rules' }).click()
+      await expect(page.getByRole('button', { name: /\(10-2\)/ })).toBeVisible()
+      await page.screenshot({
+        path: testInfo.outputPath('batch-help.png'),
+        animations: 'disabled',
+        scale: 'css',
+      })
+      await page.getByRole('button', { name: /\(10-2\)/ }).click()
+      await expect(filename).toHaveValue('Part-(10-2).bin')
+      await expect(download).toBeEnabled()
+      await expect(page.getByText('Part-10.bin', { exact: true })).toHaveCount(
+        0
+      )
+      await expect
+        .poll(() => page.evaluate(() => innerHeight))
+        .toBe(ADD_TASK_COLLAPSED_HEIGHT)
+      await page.screenshot({
+        path: testInfo.outputPath('batch-collapsed.png'),
+        scale: 'css',
+      })
+      await page.getByRole('button', { name: /Preview \(2\)/ }).click()
+      const list = page.getByRole('dialog', { name: 'Preview (2)' })
+      await expect(list.getByRole('listitem')).toHaveText([
+        'Part-10.bin',
+        'Part-08.bin',
+      ])
+      expect(await page.evaluate(() => innerHeight)).toBe(
+        ADD_TASK_COLLAPSED_HEIGHT
+      )
+      await page.screenshot({
+        path: testInfo.outputPath('batch-preview.png'),
+        animations: 'disabled',
+        scale: 'css',
+      })
+      await page.keyboard.press('Escape')
+      await expect(list).toBeHidden()
+      await download.click()
+      await expect(async () => {
+        expect(
+          await httpFixture.verifyFile(
+            path.join(userDataDir, 'downloads', 'Part-10.bin')
+          )
+        ).toBe(true)
+        expect(
+          await second.verifyFile(
+            path.join(userDataDir, 'downloads', 'Part-08.bin')
+          )
+        ).toBe(true)
+      }).toPass({ timeout: 30_000 })
+    } finally {
+      await second.close()
+    }
+  })
+
+  test('saves a single HTTP download under the name entered with Advanced collapsed', async ({
+    electronApp,
+    mainWindow,
+    httpFixture,
+    userDataDir,
+  }) => {
+    await waitForEngineReady(mainWindow)
+    await mainWindow.getByRole('button', { name: 'New task' }).click()
+    const page = await findAddTaskWindow(electronApp)
+    const filename = 'release 2.0.bin'
+    await page.getByRole('textbox', { name: 'URLs' }).fill(httpFixture.fileUrl)
+    await page.getByRole('textbox', { name: 'Filename' }).fill(filename)
+    await page.getByRole('button', { name: 'Download', exact: true }).click()
+
+    const output = path.join(userDataDir, 'downloads', filename)
+    await expect(async () => {
+      expect(await httpFixture.verifyFile(output)).toBe(true)
+    }).toPass({ timeout: 30_000 })
+  })
+
+  test('http url submitted via the add-task window reveals hidden main and appears in Downloads', async ({
     electronApp,
     mainWindow,
     httpFixture,
@@ -437,11 +767,23 @@ test.describe('add task', () => {
       .getByRole('textbox', { name: 'URLs' })
       .fill(httpFixture.fileUrl)
 
-    // FooterActions renders the submit as <Button> with text "Download"
-    // (common.download). After submit the AddTaskWindow auto-closes
-    // via electronServices.closeHost; we don't assert on that since
-    // hide-vs-close is a window-manager detail.
+    // Successful creation still reveals main, even if it was hidden while
+    // the add-task window was open.
+    await electronApp.evaluate(({ BrowserWindow }) => {
+      BrowserWindow.getAllWindows()
+        .find((window) => window.webContents.getURL().includes('w=main'))
+        ?.hide()
+    })
     await addTaskPage.getByRole('button', { name: 'Download' }).click()
+    await expect
+      .poll(() =>
+        electronApp.evaluate(({ BrowserWindow }) =>
+          BrowserWindow.getAllWindows()
+            .find((window) => window.webContents.getURL().includes('w=main'))
+            ?.isVisible()
+        )
+      )
+      .toBe(true)
 
     // Switch the main window to the Downloads route. NavLink renders
     // an <a>; getByRole('link') is the stable accessor across i18n.

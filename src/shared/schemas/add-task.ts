@@ -1,8 +1,13 @@
 import { analyzeDownloadInput } from '@shared/lib/download-source-input'
+import {
+  isValidHttpHeaderName,
+  isValidHttpHeaderValue,
+} from '@shared/lib/http-header-validation'
 import { MAX_TORRENT_BASE64_SIZE } from '@shared/lib/torrent-meta'
 import { z } from 'zod'
 import { MAX_MIRROR_URIS, type SourceFailure } from './download-source'
 import { DEFAULT_ENGINE_SETTINGS } from './engine-settings'
+import { legacyOptionNamesSchema } from './legacy-import'
 import { infoHashToMagnetUri } from './magnet-input'
 import { parsePageLinksResultSchema } from './page-parse'
 
@@ -22,23 +27,62 @@ const torrentMetaSchema = z.object({
 
 export { torrentMetaSchema }
 
+const httpHeaderValueSchema = z
+  .string()
+  .refine(isValidHttpHeaderValue, { message: 'Invalid HTTP header value' })
+
 const httpHeaderSchema = z.object({
-  name: z.string().min(1),
-  value: z.string(),
+  name: z
+    .string()
+    .min(1, { message: 'task.add.errors.headerNameRequired' })
+    .refine(isValidHttpHeaderName, { message: 'Invalid HTTP header name' }),
+  value: httpHeaderValueSchema,
 })
+
+// A blank optional form row is a draft, not an HTTP header.
+const extraHeaderDraftSchema = z
+  .object({
+    name: z.string(),
+    value: httpHeaderValueSchema,
+  })
+  .refine(({ name, value }) => !!name.trim() || !value.trim(), {
+    path: ['name'],
+    message: 'task.add.errors.headerNameRequired',
+  })
+  .refine(
+    ({ name }) => {
+      const trimmedName = name.trim()
+      return !trimmedName || isValidHttpHeaderName(trimmedName)
+    },
+    {
+      path: ['name'],
+      message: 'Invalid HTTP header name',
+    }
+  )
 
 const linksTabSchema = z.object({
   tab: z.literal('links'),
   urls: z.string().min(1, { message: 'task.add.errors.urlsRequired' }),
+  // Bound to the selected page so editing the URL cannot transfer the opt-in.
+  parseAsVideoUrl: z.string().optional(),
+  parseAsVideoUrls: z.array(z.string()).optional(),
+  downloadAllMagnetFiles: z.boolean().optional(),
+  mediaSelectionId: z.uuid().optional(),
   saveDir: z.string().min(1, { message: 'task.add.errors.saveDirRequired' }),
   filename: z.string().optional(),
-  extraHeaders: z.array(httpHeaderSchema).optional(),
+  batchRenameEnabled: z.boolean().optional(),
+  // Draft-only. The preview schema validates the active rule. A hidden draft
+  // must never block an ordinary download.
+  batchRenameRule: z.string().optional(),
+  extraHeaders: z.array(extraHeaderDraftSchema).optional(),
   split: z.number().int().min(1).max(128).optional(),
-  userAgent: z.string().optional(),
-  referer: z.string().optional(),
-  cookie: z.string().optional(),
-  authorization: z.string().optional(),
+  userAgent: httpHeaderValueSchema.optional(),
+  referer: httpHeaderValueSchema.optional(),
+  cookie: httpHeaderValueSchema.optional(),
+  authorization: httpHeaderValueSchema.optional(),
   allProxy: z.string().optional(),
+  // Draft-only reminder; option values are entered explicitly in the new task.
+  legacyRequestOptions: legacyOptionNamesSchema.optional(),
 })
 
 const autoparserTabSchema = z.object({
@@ -109,6 +153,8 @@ const httpTaskRequestSchema = z.object({
   type: z.literal('http'),
   requestId: z.uuid().optional(),
   uris: z.array(z.string()).min(1).max(MAX_MIRROR_URIS),
+  parseAsVideo: z.boolean().optional(),
+  mediaHeight: z.number().int().min(1).max(16384).optional(),
   saveDir: z.string().min(1),
   filename: z.string().optional(),
   connections: z.number().int().min(1).max(128).optional(),
@@ -127,6 +173,7 @@ const btTaskRequestSchema = z
       z.object({
         kind: z.literal('magnet'),
         uri: z.string().startsWith('magnet:?'),
+        skipFileSelection: z.literal(true).optional(),
       }),
     ]),
     selectedFiles: z.array(z.number().int().nonnegative()).default([]),
@@ -149,9 +196,20 @@ const btTaskRequestSchema = z
     existingTaskId: z.string().min(1).optional(),
     // Duplicate torrent handling is conservative by default. A separate copy
     // is created only after the user explicitly confirms the conflict.
-    duplicatePolicy: z.enum(['reuse', 'create-copy']).default('reuse'),
+    duplicatePolicy: z
+      .enum(['reuse', 'create-copy', 'use-existing'])
+      .default('reuse'),
   })
   .superRefine((value, ctx) => {
+    if (
+      value.duplicatePolicy === 'use-existing' &&
+      (value.payload.kind !== 'torrent-base64' ||
+        value.existingTaskId !== undefined)
+    )
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Existing files require resolved torrent metadata',
+      })
     if (
       value.payload.kind === 'torrent-base64' &&
       value.selectedFiles.length === 0
@@ -252,9 +310,36 @@ export const addTaskUrlParamsSchema = z.object({
 })
 export type AddTaskUrlParams = z.infer<typeof addTaskUrlParamsSchema>
 
-// ── Event payloads (reused from URL params + runtime validation) ─
+// A draft can be incomplete (including an explicitly empty torrent selection).
+// Submission still goes through addTaskFormSchema and taskCreateRequestSchema.
+export const addTaskPrefillSchema = z.discriminatedUnion('tab', [
+  linksTabSchema
+    .omit({
+      parseAsVideoUrl: true,
+      parseAsVideoUrls: true,
+      batchRenameEnabled: true,
+      batchRenameRule: true,
+    })
+    .partial()
+    .extend({ tab: z.literal('links') })
+    .strict(),
+  z
+    .object({
+      ...torrentTabSchema.shape,
+      base64: z.string().max(MAX_TORRENT_BASE64_SIZE).optional(),
+      selectedFiles: z.array(z.number().int().nonnegative()).max(10000),
+    })
+    .partial()
+    .extend({ tab: z.literal('torrent') })
+    .strict(),
+])
 
-export const setAddTaskModeEventPayloadSchema = addTaskUrlParamsSchema
+// ── Event payloads (URL opens and validated in-app form drafts) ─
+
+export const setAddTaskModeEventPayloadSchema = z.union([
+  addTaskPrefillSchema,
+  addTaskUrlParamsSchema.strict(),
+])
 
 export const magnetFileSelectionPayloadSchema = z.object({
   // Plan B Task 3: motrixId of the persisted magnet_metadata_resolution
@@ -316,25 +401,40 @@ function splitUrlLines(raw: string): string[] {
 /**
  * One request per pasted link line. Each line is an independent download —
  * a magnet line becomes its own bt request, everything else an http request
- * with the shared advanced options. The filename override only applies when
- * exactly one line is present (the same name on several tasks would collide).
+ * with the shared advanced options. A literal filename applies to one file link.
+ * Explicit batch names follow valid non-magnet links in their original order.
  * Mirror semantics (several uris feeding one task) remain available to API
  * callers via the singular converter below.
  */
 export function formValuesToTaskCreateRequests(
-  v: AddTaskFormValues
+  v: AddTaskFormValues,
+  batchNames?: readonly string[]
 ): TaskCreateRequest[] {
-  if (v.tab === 'links') {
-    const lines = analyzeDownloadInput(v.urls)
-      .filter((line) => line.valid)
-      .map((line) => line.url)
-    const filename = lines.length === 1 ? v.filename : undefined
-    return lines.map((line) =>
-      formValuesToTaskCreateRequest({ ...v, urls: line, filename })
-    )
-  }
   if (v.tab === 'autoparser') return autoparserValuesToTaskCreateRequests(v)
-  return [formValuesToTaskCreateRequest(v)]
+  if (v.tab !== 'links') return [formValuesToTaskCreateRequest(v)]
+  const analyzed = analyzeDownloadInput(v.urls)
+  const lines = analyzed.filter((line) => line.valid).map((line) => line.url)
+  const fileCount = lines.filter((line) => !line.startsWith('magnet:?')).length
+  const useBatch = v.batchRenameEnabled && fileCount > 1
+  if (useBatch && batchNames?.length !== fileCount)
+    throw new Error('Batch filenames do not match the download list')
+  const names = useBatch
+    ? batchNames
+    : fileCount === 1
+      ? [v.filename]
+      : undefined
+  let fileIndex = 0
+  const parseAsVideoUrl = analyzed.length === 1 ? v.parseAsVideoUrl : undefined
+  return lines.map((line) =>
+    formValuesToTaskCreateRequest({
+      ...v,
+      urls: line,
+      filename: line.startsWith('magnet:?') ? undefined : names?.[fileIndex++],
+      parseAsVideoUrl: v.parseAsVideoUrls?.includes(line)
+        ? line
+        : parseAsVideoUrl,
+    })
+  )
 }
 
 /**
@@ -380,7 +480,11 @@ export function formValuesToTaskCreateRequest(
     if (uris.length === 1 && uris[0]?.startsWith('magnet:?')) {
       return {
         type: 'bt',
-        payload: { kind: 'magnet', uri: uris[0] },
+        payload: {
+          kind: 'magnet',
+          uri: uris[0],
+          ...(v.downloadAllMagnetFiles && { skipFileSelection: true }),
+        },
         selectedFiles: [],
         saveDir: v.saveDir,
         dlLimit: undefined,
@@ -389,7 +493,10 @@ export function formValuesToTaskCreateRequest(
       }
     }
     const headers = [
-      ...(v.extraHeaders ?? []),
+      ...(v.extraHeaders ?? []).flatMap(({ name, value }) => {
+        const key = name.trim()
+        return key || value.trim() ? [{ name: key, value }] : []
+      }),
       ...compactHeader('User-Agent', v.userAgent),
       ...compactHeader('Referer', v.referer),
       ...compactHeader('Cookie', v.cookie),
@@ -398,6 +505,11 @@ export function formValuesToTaskCreateRequest(
     return {
       type: 'http',
       uris,
+      ...(uris.length === 1 &&
+      v.parseAsVideoUrl === uris[0] &&
+      /^https?:\/\//i.test(uris[0])
+        ? { parseAsVideo: true }
+        : {}),
       saveDir: v.saveDir,
       filename: trimmed(v.filename),
       ...(v.split === undefined ? {} : { connections: v.split }),
@@ -453,6 +565,14 @@ export function urlParamsToFormDefaults(
     urls: p.url ?? '',
     saveDir: p.saveDir,
   }
+}
+
+export function addTaskModeToFormDefaults(
+  payload: z.infer<typeof setAddTaskModeEventPayloadSchema>
+): Partial<AddTaskFormValues> {
+  return 'tab' in payload
+    ? payload
+    : (urlParamsToFormDefaults(payload) as Partial<AddTaskFormValues>)
 }
 
 export function encodeUrlParams(p: AddTaskUrlParams): Record<string, string> {

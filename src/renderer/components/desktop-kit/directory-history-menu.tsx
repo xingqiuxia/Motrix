@@ -1,3 +1,9 @@
+import { MiddleEllipsis } from '@renderer/components/desktop-kit/middle-ellipsis'
+import {
+  CheckIcon,
+  DirectoryPreferencesIcon,
+  HistoryIcon,
+} from '@renderer/components/icons'
 import { Button } from '@renderer/components/ui/button'
 import {
   DropdownMenu,
@@ -14,7 +20,6 @@ import {
   useServerDirectoryLocations,
 } from '@renderer/lib/directory-preferences'
 import { usePlatformServices } from '@renderer/platform/services'
-import { Check, History, Settings2 } from 'lucide-react'
 import {
   type KeyboardEvent,
   type RefObject,
@@ -81,7 +86,7 @@ export function DirectoryHistoryMenu({
           title={t('directoryPreferences.history')}
           className="h-auto min-h-8 shrink-0"
         >
-          <History aria-hidden="true" className="size-4" />
+          <HistoryIcon aria-hidden="true" className="size-4" />
         </DropdownMenuTrigger>
         <DropdownMenuContent
           ref={popup}
@@ -92,28 +97,25 @@ export function DirectoryHistoryMenu({
           onKeyDownCapture={containSubmitShortcut}
           onKeyDown={(event) => event.stopPropagation()}
         >
-          {open && (
-            <>
-              {kind === 'web' ? (
-                <ServerHistoryItems
-                  currentPath={currentPath}
-                  onSelect={onSelect}
-                  popup={popup}
-                />
-              ) : (
-                <AppHistoryItems
-                  currentPath={currentPath}
-                  onSelect={onSelect}
-                  popup={popup}
-                />
-              )}
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={openManager}>
-                <Settings2 aria-hidden="true" />
-                {t('directoryPreferences.manage')}
-              </DropdownMenuItem>
-            </>
+          {/* The portal keeps content mounted through the exit animation. */}
+          {kind === 'web' ? (
+            <ServerHistoryItems
+              currentPath={currentPath}
+              onSelect={onSelect}
+              popup={popup}
+            />
+          ) : (
+            <AppHistoryItems
+              currentPath={currentPath}
+              onSelect={onSelect}
+              popup={popup}
+            />
           )}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onClick={openManager}>
+            <DirectoryPreferencesIcon aria-hidden="true" />
+            {t('directoryPreferences.manage')}
+          </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
       <DirectoryPreferencesDialog
@@ -203,11 +205,13 @@ function HistoryItems({
                 className="items-start text-xs"
               >
                 <span className="size-4 shrink-0">
-                  {path === currentPath && <Check aria-hidden="true" />}
+                  {path === currentPath && <CheckIcon aria-hidden="true" />}
                 </span>
-                <span className="min-w-0 whitespace-pre-wrap break-all">
-                  {path}
-                </span>
+                <MiddleEllipsis
+                  text={path}
+                  maxChars={72}
+                  className="font-sans!"
+                />
               </DropdownMenuItem>
             ))}
           </DropdownMenuGroup>
@@ -224,7 +228,7 @@ function HistoryItems({
             {t(`directoryPreferences.errors.${error}`)}
           </div>
           <DropdownMenuItem closeOnClick={false} onClick={() => void refresh()}>
-            {t('directoryPreferences.retry')}
+            {t('common.retry')}
           </DropdownMenuItem>
         </>
       )}

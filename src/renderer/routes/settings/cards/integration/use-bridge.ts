@@ -5,6 +5,7 @@ import {
   BridgeEvents,
   BridgeQueries,
   type BridgeStatusInfo,
+  type Browser,
   type ClientIdentity,
   type PairedClientInfo,
   type PairRequestPayload,
@@ -29,27 +30,19 @@ import { resolvePairWithFeedback } from './pair-resolve'
 export function usePairedExtensions() {
   const [items, setItems] = useState<PairedClientInfo[]>([])
 
-  const refresh = useCallback(async () => {
-    const list = await transport.invoke(
-      BridgeQueries.ListPaired as unknown as QueryChannel
-    )
-    setItems(list as PairedClientInfo[])
-  }, [])
-
-  useEffect(() => {
-    void refresh()
-    const onChange = () => {
-      void refresh()
-    }
-    const paired = BridgeEvents.Paired as unknown as EventChannel
-    const revoked = BridgeEvents.Revoked as unknown as EventChannel
-    transport.on(paired, onChange)
-    transport.on(revoked, onChange)
-    return () => {
-      transport.off(paired, onChange)
-      transport.off(revoked, onChange)
-    }
-  }, [refresh])
+  const { refresh } = useTransportMirror({
+    events: [
+      BridgeEvents.Paired,
+      BridgeEvents.Revoked,
+      BridgeEvents.ExtensionSessionsChanged,
+    ] as unknown as EventChannel[],
+    load: async (stale, read) => {
+      const list = await read(
+        BridgeQueries.ListPaired as unknown as QueryChannel
+      )
+      if (!stale()) setItems(list as PairedClientInfo[])
+    },
+  })
 
   const revoke = useCallback(
     async (identity: ClientIdentity) => {
@@ -80,7 +73,7 @@ export function useTrustedExtensions() {
   }, [refresh])
 
   const add = useCallback(
-    async (id: string, browser: 'chromium' | 'firefox', label?: string) => {
+    async (id: string, browser: Browser, label?: string) => {
       await transport.invoke(
         BridgeCommands.AddTrusted as unknown as CommandChannel,
         { id, browser, label }
@@ -91,7 +84,7 @@ export function useTrustedExtensions() {
   )
 
   const remove = useCallback(
-    async (id: string, browser: 'chromium' | 'firefox') => {
+    async (id: string, browser: Browser) => {
       await transport.invoke(
         BridgeCommands.RemoveTrusted as unknown as CommandChannel,
         { id, browser }
