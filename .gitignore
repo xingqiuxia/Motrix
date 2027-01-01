@@ -41,6 +41,9 @@ node_modules/
 .pnpm-store/
 jspm_packages/
 
+# This project uses pnpm (pnpm-lock.yaml); ignore the npm lockfile
+package-lock.json
+
 # TypeScript v1 declaration files
 typings/
 
