@@ -898,6 +898,12 @@
         "status": "Stare",
         "up": "Viteză de încărcare"
       },
+      "statusFilter": {
+        "title": "Filtrează după stare",
+        "sortByStatus": "Sortează după stare",
+        "triggerLabel": "Stare: {{selected}} din {{total}} selectate",
+        "clear": "Afișează toate stările"
+      },
       "columnHeader": {
         "down": "Descărcare",
         "up": "Încărcare"

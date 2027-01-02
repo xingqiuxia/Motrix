@@ -566,6 +566,12 @@
         "createdAt": "作成日時",
         "finishedAt": "完了日時"
       },
+      "statusFilter": {
+        "title": "ステータスで絞り込み",
+        "sortByStatus": "ステータスで並べ替え",
+        "triggerLabel": "ステータス：{{total}} 件中 {{selected}} 件選択",
+        "clear": "すべてのステータスを表示"
+      },
       "columnHeader": {
         "down": "ダウンロード",
         "up": "アップロード"

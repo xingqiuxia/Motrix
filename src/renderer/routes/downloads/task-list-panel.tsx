@@ -17,7 +17,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { TASK_HEADER_HEIGHT, TASK_ROW_HEIGHT } from './columns'
 import { EmptyTasks } from './empty-tasks'
-import type { DownloadsTab } from './filter'
+import { allStatusesSelected, type DownloadsTab } from './filter'
 import { sortTasks } from './sort'
 import { useDownloadsSort } from './store'
 import { TaskActionsMenu } from './task-actions-menu'
@@ -36,6 +36,9 @@ export interface TaskListPanelProps {
   filter: DownloadsTab
   search: string
   onClearSearch: () => void
+  statuses?: readonly TaskStatus[]
+  statusCounts?: Partial<Record<TaskStatus, number>>
+  onStatusesChange?: (next: TaskStatus[]) => void
   /** Scroll space appended below the last row so the overlaying inspector
    *  drawer never traps rows out of reach. */
   bottomInset?: number
@@ -48,6 +51,9 @@ export function TaskListPanel({
   filter,
   search,
   onClearSearch,
+  statuses,
+  statusCounts,
+  onStatusesChange,
   bottomInset = 0,
   missingOutputs,
 }: TaskListPanelProps) {
@@ -169,6 +175,14 @@ export function TaskListPanel({
             search={search}
             hasAnyTasks={hasAnyTasks}
             onClearSearch={onClearSearch}
+            onClearStatusFilter={
+              statuses &&
+              onStatusesChange &&
+              statuses.length > 0 &&
+              !allStatusesSelected(statuses)
+                ? () => onStatusesChange([])
+                : undefined
+            }
           />
         </div>
       </TaskActionsMenu>
@@ -338,6 +352,15 @@ export function TaskListPanel({
               sort={sort}
               onSort={toggleSort}
               headerCheckbox={headerCheckbox}
+              statusFilter={
+                statuses && onStatusesChange
+                  ? {
+                      selected: statuses,
+                      counts: statusCounts,
+                      onChange: onStatusesChange,
+                    }
+                  : undefined
+              }
             />
           )}
           renderRow={({ item, index }) => {

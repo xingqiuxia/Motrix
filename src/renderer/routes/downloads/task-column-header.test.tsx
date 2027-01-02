@@ -1,11 +1,13 @@
 import '@testing-library/jest-dom/vitest'
 import '@renderer/lib/i18n'
 import { DirectionProvider } from '@renderer/components/ui/direction'
+import { TaskStatus } from '@shared/types/task'
 import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { defaultTaskColumns } from './columns'
+import { STATUS_FILTER_ORDER } from './filter'
 import { nextTaskSort, type TaskSort } from './sort'
 import { TaskColumnHeader } from './task-column-header'
 import { useDownloadsView } from './view-preferences'
@@ -193,5 +195,58 @@ describe('TaskColumnHeader', () => {
       useDownloadsView.getState().columns.find((column) => column.id === 'eta')
         ?.visible
     ).toBe(false)
+  })
+
+  it('multi-selects statuses from the status column header', async () => {
+    const onSort = vi.fn()
+    const user = userEvent.setup()
+    function Harness() {
+      const [selected, setSelected] = useState<TaskStatus[]>([])
+      return (
+        <TaskColumnHeader
+          headerCheckbox={headerCheckbox}
+          sort={null}
+          onSort={onSort}
+          statusFilter={{
+            selected,
+            counts: {
+              [TaskStatus.Downloading]: 2,
+              [TaskStatus.Completed]: 1,
+            },
+            onChange: setSelected,
+          }}
+        />
+      )
+    }
+    render(<Harness />)
+    const trigger = screen.getByRole('button', {
+      name: /Status, 0 of 9 selected/,
+    })
+    expect(screen.queryByTestId('status-filter-active')).toBeNull()
+    await user.click(trigger)
+    const clear = await screen.findByRole('menuitem', {
+      name: 'Show all statuses',
+    })
+    expect(clear).toHaveAttribute('aria-disabled', 'true')
+    const completed = screen.getByRole('menuitemcheckbox', {
+      name: /Completed/,
+    })
+    expect(completed).toHaveAttribute('aria-checked', 'false')
+    expect(completed).toHaveTextContent('1')
+
+    await user.click(completed)
+    expect(completed).toHaveAttribute('aria-checked', 'true')
+    expect(trigger).toHaveAccessibleName(/Status, 1 of 9 selected/)
+    expect(screen.getByTestId('status-filter-active')).toBeInTheDocument()
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+    expect(clear).not.toHaveAttribute('aria-disabled', 'true')
+
+    await user.click(clear)
+    expect(trigger).toHaveAccessibleName(/Status, 0 of 9 selected/)
+    expect(screen.queryByTestId('status-filter-active')).toBeNull()
+
+    await user.click(trigger)
+    await user.click(screen.getByRole('menuitem', { name: 'Sort by status' }))
+    expect(onSort).toHaveBeenCalledWith('status')
   })
 })

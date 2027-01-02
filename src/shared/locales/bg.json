@@ -895,6 +895,12 @@
         "status": "Състояние",
         "up": "Скорост на качване"
       },
+      "statusFilter": {
+        "title": "Филтър по статус",
+        "sortByStatus": "Сортиране по статус",
+        "triggerLabel": "Статус: избрани {{selected}} от {{total}}",
+        "clear": "Покажи всички статуси"
+      },
       "columnHeader": {
         "down": "Изтегляне",
         "up": "Качване"

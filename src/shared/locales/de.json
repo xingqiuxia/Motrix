@@ -569,6 +569,12 @@
         "createdAt": "Erstellt am",
         "finishedAt": "Abgeschlossen am"
       },
+      "statusFilter": {
+        "title": "Nach Status filtern",
+        "sortByStatus": "Nach Status sortieren",
+        "triggerLabel": "Status: {{selected}} von {{total}} ausgewählt",
+        "clear": "Alle Status anzeigen"
+      },
       "columnHeader": {
         "down": "Download",
         "up": "Upload"

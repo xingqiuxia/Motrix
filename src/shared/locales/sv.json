@@ -569,6 +569,12 @@
         "createdAt": "Skapad",
         "finishedAt": "Slutförd"
       },
+      "statusFilter": {
+        "title": "Filtrera efter status",
+        "sortByStatus": "Sortera efter status",
+        "triggerLabel": "Status: {{selected}} av {{total}} valda",
+        "clear": "Visa alla statusar"
+      },
       "columnHeader": {
         "down": "Hämtning",
         "up": "Uppladdning"

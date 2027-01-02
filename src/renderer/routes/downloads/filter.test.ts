@@ -3,15 +3,21 @@ import { TaskStatus, TaskType } from '@shared/types/task'
 import { makeDownloadTask } from '@test-utils/task'
 import { describe, expect, it } from 'vitest'
 import {
+  allStatusesSelected,
   applyFilter,
+  countTasksByStatus,
   countTasksByTab,
   countTasksByType,
   DOWNLOADS_TABS,
   isValidTab,
+  parseStatusParam,
   parseTypeParam,
+  STATUS_FILTER_ORDER,
+  serializeStatusParam,
   serializeTypeParam,
   taskMatchesQuery,
   taskMatchesTab,
+  toggleStatusFilter,
 } from './filter'
 
 function fake(overrides: Partial<DownloadTask> = {}): DownloadTask {
@@ -145,6 +151,81 @@ describe('parse/serialize type param', () => {
       'http,magnet'
     )
     expect(serializeTypeParam([])).toBe('')
+  })
+})
+
+describe('status filter', () => {
+  const tasks = [
+    fake({ id: 'a', type: TaskType.Http, status: TaskStatus.Downloading }),
+    fake({ id: 'b', type: TaskType.Http, status: TaskStatus.Queued }),
+    fake({ id: 'c', type: TaskType.Http, status: TaskStatus.Completed }),
+    fake({ id: 'd', type: TaskType.Http, status: TaskStatus.Error }),
+  ]
+
+  it('defaults to no status filter when the param is absent or invalid', () => {
+    expect(parseStatusParam(null)).toEqual([])
+    expect(parseStatusParam('')).toEqual([])
+    expect(parseStatusParam('nope')).toEqual([])
+    expect(allStatusesSelected(parseStatusParam(null))).toBe(false)
+  })
+
+  it('parses a subset, dedupes, and keeps lifecycle order', () => {
+    expect(parseStatusParam('completed,downloading,completed')).toEqual([
+      TaskStatus.Downloading,
+      TaskStatus.Completed,
+    ])
+  })
+
+  it('round-trips subsets and omits an empty selection from the URL', () => {
+    expect(serializeStatusParam([])).toBeNull()
+    expect(parseStatusParam('none')).toEqual([])
+    expect(
+      serializeStatusParam([TaskStatus.Completed, TaskStatus.Queued])
+    ).toBe('queued,completed')
+    expect(serializeStatusParam([...STATUS_FILTER_ORDER])).toBe(
+      STATUS_FILTER_ORDER.join(',')
+    )
+  })
+
+  it('toggles one status while preserving canonical order', () => {
+    expect(
+      toggleStatusFilter(
+        [TaskStatus.Queued, TaskStatus.Completed],
+        TaskStatus.Downloading,
+        true
+      )
+    ).toEqual([TaskStatus.Queued, TaskStatus.Downloading, TaskStatus.Completed])
+    expect(
+      toggleStatusFilter(
+        [TaskStatus.Queued, TaskStatus.Downloading],
+        TaskStatus.Queued,
+        false
+      )
+    ).toEqual([TaskStatus.Downloading])
+  })
+
+  it('shows only selected statuses and all tasks when the selection is empty', () => {
+    expect(
+      applyFilter(tasks, 'all', [], '', [
+        TaskStatus.Downloading,
+        TaskStatus.Queued,
+      ]).map((t) => t.id)
+    ).toEqual(['a', 'b'])
+    expect(applyFilter(tasks, 'all', [], '', []).map((t) => t.id)).toEqual([
+      'a',
+      'b',
+      'c',
+      'd',
+    ])
+  })
+
+  it('counts tasks per status', () => {
+    const counts = countTasksByStatus(tasks)
+    expect(counts[TaskStatus.Downloading]).toBe(1)
+    expect(counts[TaskStatus.Queued]).toBe(1)
+    expect(counts[TaskStatus.Completed]).toBe(1)
+    expect(counts[TaskStatus.Error]).toBe(1)
+    expect(counts[TaskStatus.Paused]).toBe(0)
   })
 })
 

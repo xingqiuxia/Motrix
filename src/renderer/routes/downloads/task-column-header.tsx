@@ -7,7 +7,13 @@ import {
   ContextMenuTrigger,
 } from '@renderer/components/ui/context-menu'
 import { useDirection } from '@renderer/components/ui/direction'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from '@renderer/components/ui/dropdown-menu'
 import { cn } from '@renderer/lib/utils'
+import type { TaskStatus } from '@shared/types/task'
 import { useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -16,6 +22,7 @@ import {
   type TaskColumn,
   taskGridStyle,
 } from './columns'
+import { allStatusesSelected, STATUS_FILTER_ORDER } from './filter'
 import { ColumnVisibilityItems } from './list-view-menu'
 import {
   DEFAULT_TASK_SORT,
@@ -23,7 +30,14 @@ import {
   type TaskSort,
   type TaskSortColumn,
 } from './sort'
+import { StatusFilterMenuContent } from './status-filter-menu'
 import { useDownloadsView } from './view-preferences'
+
+export interface StatusFilterProps {
+  selected: readonly TaskStatus[]
+  counts?: Partial<Record<TaskStatus, number>>
+  onChange: (next: TaskStatus[]) => void
+}
 
 export interface TaskColumnHeaderProps {
   sort: TaskSort
@@ -34,6 +48,7 @@ export interface TaskColumnHeaderProps {
     indeterminate: boolean
     onChange: () => void
   }
+  statusFilter?: StatusFilterProps
 }
 
 export function TaskColumnHeader({
@@ -41,6 +56,7 @@ export function TaskColumnHeader({
   onSort,
   columns = defaultTaskColumns(),
   headerCheckbox,
+  statusFilter,
 }: TaskColumnHeaderProps) {
   const { t } = useTranslation()
   const direction = useDirection()
@@ -94,6 +110,11 @@ export function TaskColumnHeader({
           const next = nextTaskSort(effectiveSort, id)
           const SortIcon =
             effectiveSort.direction === 'asc' ? ChevronUpIcon : ChevronDownIcon
+          const isStatusFilter = id === 'status' && statusFilter !== undefined
+          const statusFiltered =
+            isStatusFilter &&
+            statusFilter.selected.length > 0 &&
+            !allStatusesSelected(statusFilter.selected)
           return (
             // biome-ignore lint/a11y/useSemanticElements: Column headers belong to the virtual ARIA grid.
             <div
@@ -119,61 +140,140 @@ export function TaskColumnHeader({
                 dragging.current = null
               }}
             >
-              <button
-                type="button"
-                draggable
-                aria-pressed={active}
-                aria-label={
-                  active
-                    ? t(`panel.downloads.sort.${effectiveSort.direction}`, {
-                        column: accessibleLabel,
-                      })
-                    : accessibleLabel
-                }
-                title={t(
-                  `panel.downloads.sort.${next.direction === 'asc' ? 'sortAscending' : 'sortDescending'}`,
-                  { column: accessibleLabel }
-                )}
-                className={cn(
-                  'flex h-7 w-full min-w-0 cursor-default items-center gap-1 rounded-sm px-2 text-start outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring',
-                  active && 'font-semibold text-foreground'
-                )}
-                onClick={() => onSort(id)}
-                onDragStart={(event) => {
-                  dragging.current = id
-                  event.dataTransfer.effectAllowed = 'move'
-                  event.dataTransfer.setData('text/plain', id)
-                }}
-                onDragEnd={() => {
-                  dragging.current = null
-                }}
-                onKeyDown={(event) => {
-                  event.stopPropagation()
-                  if (
-                    !event.altKey ||
-                    !event.shiftKey ||
-                    !['ArrowLeft', 'ArrowRight'].includes(event.key)
-                  )
-                    return
-                  event.preventDefault()
-                  const towardStart =
-                    event.key ===
-                    (direction === 'rtl' ? 'ArrowRight' : 'ArrowLeft')
-                  const neighbor = columns[index + (towardStart ? -1 : 1)]
-                  if (!neighbor) return
-                  if (towardStart) moveColumn(id, neighbor.id)
-                  else moveColumn(neighbor.id, id)
-                }}
-                onMouseDownCapture={(event) => event.stopPropagation()}
-              >
-                <span className="truncate">{label}</span>
-                {active && (
-                  <SortIcon
-                    aria-hidden="true"
-                    className="ms-auto size-3 shrink-0"
-                  />
-                )}
-              </button>
+              {isStatusFilter ? (
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    render={
+                      <button
+                        type="button"
+                        draggable
+                        aria-label={t(
+                          'panel.downloads.statusFilter.triggerLabel',
+                          {
+                            selected: statusFilter.selected.length,
+                            total: STATUS_FILTER_ORDER.length,
+                          }
+                        )}
+                        title={t('panel.downloads.statusFilter.title')}
+                        className={cn(
+                          'flex h-7 w-full min-w-0 cursor-default items-center gap-1 rounded-sm px-2 text-start outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring',
+                          active && 'font-semibold text-foreground'
+                        )}
+                        onDragStart={(event) => {
+                          dragging.current = id
+                          event.dataTransfer.effectAllowed = 'move'
+                          event.dataTransfer.setData('text/plain', id)
+                        }}
+                        onDragEnd={() => {
+                          dragging.current = null
+                        }}
+                        onKeyDown={(event) => {
+                          event.stopPropagation()
+                          if (
+                            !event.altKey ||
+                            !event.shiftKey ||
+                            !['ArrowLeft', 'ArrowRight'].includes(event.key)
+                          )
+                            return
+                          event.preventDefault()
+                          const towardStart =
+                            event.key ===
+                            (direction === 'rtl' ? 'ArrowRight' : 'ArrowLeft')
+                          const neighbor =
+                            columns[index + (towardStart ? -1 : 1)]
+                          if (!neighbor) return
+                          if (towardStart) moveColumn(id, neighbor.id)
+                          else moveColumn(neighbor.id, id)
+                        }}
+                      />
+                    }
+                  >
+                    <span className="truncate">{label}</span>
+                    <span className="ms-auto flex shrink-0 items-center gap-1">
+                      {active && (
+                        <SortIcon aria-hidden="true" className="size-3" />
+                      )}
+                      {statusFiltered && (
+                        <span
+                          aria-hidden="true"
+                          data-testid="status-filter-active"
+                          className="size-1.5 rounded-full bg-primary"
+                        />
+                      )}
+                      <ChevronDownIcon aria-hidden="true" className="size-3" />
+                    </span>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent
+                    align="start"
+                    className="app-no-drag"
+                    data-menu-density="compact"
+                  >
+                    <StatusFilterMenuContent
+                      selected={statusFilter.selected}
+                      counts={statusFilter.counts}
+                      onChange={statusFilter.onChange}
+                      sort={sort}
+                      onSort={() => onSort('status')}
+                    />
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              ) : (
+                <button
+                  type="button"
+                  draggable
+                  aria-pressed={active}
+                  aria-label={
+                    active
+                      ? t(`panel.downloads.sort.${effectiveSort.direction}`, {
+                          column: accessibleLabel,
+                        })
+                      : accessibleLabel
+                  }
+                  title={t(
+                    `panel.downloads.sort.${next.direction === 'asc' ? 'sortAscending' : 'sortDescending'}`,
+                    { column: accessibleLabel }
+                  )}
+                  className={cn(
+                    'flex h-7 w-full min-w-0 cursor-default items-center gap-1 rounded-sm px-2 text-start outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring',
+                    active && 'font-semibold text-foreground'
+                  )}
+                  onClick={() => onSort(id)}
+                  onDragStart={(event) => {
+                    dragging.current = id
+                    event.dataTransfer.effectAllowed = 'move'
+                    event.dataTransfer.setData('text/plain', id)
+                  }}
+                  onDragEnd={() => {
+                    dragging.current = null
+                  }}
+                  onKeyDown={(event) => {
+                    event.stopPropagation()
+                    if (
+                      !event.altKey ||
+                      !event.shiftKey ||
+                      !['ArrowLeft', 'ArrowRight'].includes(event.key)
+                    )
+                      return
+                    event.preventDefault()
+                    const towardStart =
+                      event.key ===
+                      (direction === 'rtl' ? 'ArrowRight' : 'ArrowLeft')
+                    const neighbor = columns[index + (towardStart ? -1 : 1)]
+                    if (!neighbor) return
+                    if (towardStart) moveColumn(id, neighbor.id)
+                    else moveColumn(neighbor.id, id)
+                  }}
+                  onMouseDownCapture={(event) => event.stopPropagation()}
+                >
+                  <span className="truncate">{label}</span>
+                  {active && (
+                    <SortIcon
+                      aria-hidden="true"
+                      className="ms-auto size-3 shrink-0"
+                    />
+                  )}
+                </button>
+              )}
               <ResizeHandle
                 label={t('panel.downloads.view.resizeColumn', {
                   column: accessibleLabel,

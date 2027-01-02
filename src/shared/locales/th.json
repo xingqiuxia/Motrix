@@ -892,6 +892,12 @@
         "status": "สถานะ",
         "up": "ความเร็วอัปโหลด"
       },
+      "statusFilter": {
+        "title": "กรองตามสถานะ",
+        "sortByStatus": "เรียงตามสถานะ",
+        "triggerLabel": "สถานะ: เลือก {{selected}} จาก {{total}}",
+        "clear": "แสดงสถานะทั้งหมด"
+      },
       "columnHeader": {
         "down": "ดาวน์โหลด",
         "up": "อัปโหลด"

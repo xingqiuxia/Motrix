@@ -9,6 +9,60 @@ export type DownloadsTab = (typeof DOWNLOADS_TABS)[number]
 export const isValidTab = (x: unknown): x is DownloadsTab =>
   typeof x === 'string' && (DOWNLOADS_TABS as readonly string[]).includes(x)
 
+/** Selectable statuses in lifecycle order; `Removed` is never shown in lists. */
+export const STATUS_FILTER_ORDER: readonly TaskStatus[] = [
+  TaskStatus.Queued,
+  TaskStatus.FetchingMetadata,
+  TaskStatus.MetadataReady,
+  TaskStatus.Downloading,
+  TaskStatus.Finalizing,
+  TaskStatus.Seeding,
+  TaskStatus.Paused,
+  TaskStatus.Completed,
+  TaskStatus.Error,
+]
+
+const STATUS_FILTER_SET = new Set<TaskStatus>(STATUS_FILTER_ORDER)
+
+export function allStatusesSelected(statuses: readonly TaskStatus[]): boolean {
+  return STATUS_FILTER_ORDER.every((status) => statuses.includes(status))
+}
+
+/** Parse `?status=...`; absent or empty means no status filter. */
+export function parseStatusParam(value: string | null): TaskStatus[] {
+  if (value === null) return []
+  const selected = new Set<TaskStatus>()
+  for (const raw of value.split(',')) {
+    const token = raw.trim()
+    if (STATUS_FILTER_SET.has(token as TaskStatus)) {
+      selected.add(token as TaskStatus)
+    }
+  }
+  return STATUS_FILTER_ORDER.filter((status) => selected.has(status))
+}
+
+/** Empty selection means all statuses and stays out of the URL. */
+export function serializeStatusParam(
+  statuses: readonly TaskStatus[]
+): string | null {
+  const normalized = STATUS_FILTER_ORDER.filter((status) =>
+    statuses.includes(status)
+  )
+  if (normalized.length === 0) return null
+  return normalized.join(',')
+}
+
+export function toggleStatusFilter(
+  statuses: readonly TaskStatus[],
+  status: TaskStatus,
+  checked: boolean
+): TaskStatus[] {
+  const selected = new Set(statuses)
+  if (checked) selected.add(status)
+  else selected.delete(status)
+  return STATUS_FILTER_ORDER.filter((value) => selected.has(value))
+}
+
 export function taskMatchesTab(task: DownloadTask, tab: DownloadsTab): boolean {
   switch (tab) {
     case 'all':
@@ -27,14 +81,35 @@ export function applyFilter(
   tasks: readonly DownloadTask[],
   tab: DownloadsTab,
   types: readonly TaskType[],
-  query = ''
+  query = '',
+  statuses: readonly TaskStatus[] = []
 ): readonly DownloadTask[] {
   return tasks.filter((t) => {
     if (!taskMatchesTab(t, tab)) return false
+    if (statuses.length > 0 && !statuses.includes(t.status)) return false
     if (!taskMatchesQuery(t, query)) return false
     if (types.length === 0) return true
     return types.includes(t.type)
   })
+}
+
+export function countTasksByStatus(
+  tasks: readonly DownloadTask[]
+): Record<TaskStatus, number> {
+  const counts = {
+    [TaskStatus.Queued]: 0,
+    [TaskStatus.FetchingMetadata]: 0,
+    [TaskStatus.MetadataReady]: 0,
+    [TaskStatus.Downloading]: 0,
+    [TaskStatus.Finalizing]: 0,
+    [TaskStatus.Seeding]: 0,
+    [TaskStatus.Paused]: 0,
+    [TaskStatus.Completed]: 0,
+    [TaskStatus.Error]: 0,
+    [TaskStatus.Removed]: 0,
+  } as Record<TaskStatus, number>
+  for (const task of tasks) counts[task.status]++
+  return counts
 }
 
 export function countTasksByTab(

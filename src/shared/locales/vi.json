@@ -566,6 +566,12 @@
         "createdAt": "Ngày tạo",
         "finishedAt": "Ngày hoàn tất"
       },
+      "statusFilter": {
+        "title": "Lọc theo trạng thái",
+        "sortByStatus": "Sắp xếp theo trạng thái",
+        "triggerLabel": "Trạng thái: đã chọn {{selected}}/{{total}}",
+        "clear": "Hiển thị tất cả trạng thái"
+      },
       "columnHeader": {
         "down": "Tải xuống",
         "up": "Tải lên"

@@ -569,6 +569,12 @@
         "createdAt": "Létrehozás dátuma",
         "finishedAt": "Befejezés dátuma"
       },
+      "statusFilter": {
+        "title": "Szűrés állapot szerint",
+        "sortByStatus": "Rendezés állapot szerint",
+        "triggerLabel": "Állapot: {{total}} elemből {{selected}} kijelölve",
+        "clear": "Minden állapot megjelenítése"
+      },
       "columnHeader": {
         "down": "Letöltés",
         "up": "Feltöltés"

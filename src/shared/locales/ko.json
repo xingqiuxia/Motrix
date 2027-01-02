@@ -566,6 +566,12 @@
         "createdAt": "만든 날짜",
         "finishedAt": "완료한 날짜"
       },
+      "statusFilter": {
+        "title": "상태별 필터",
+        "sortByStatus": "상태순 정렬",
+        "triggerLabel": "상태: {{total}}개 중 {{selected}}개 선택됨",
+        "clear": "모든 상태 표시"
+      },
       "columnHeader": {
         "down": "다운로드",
         "up": "업로드"

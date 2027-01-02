@@ -569,6 +569,12 @@
         "createdAt": "Date created",
         "finishedAt": "Date completed"
       },
+      "statusFilter": {
+        "title": "Filter by status",
+        "sortByStatus": "Sort by status",
+        "triggerLabel": "Status, {{selected}} of {{total}} selected",
+        "clear": "Show all statuses"
+      },
       "columnHeader": {
         "down": "Download",
         "up": "Upload"

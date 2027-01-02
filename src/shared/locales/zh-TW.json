@@ -566,6 +566,12 @@
         "createdAt": "建立時間",
         "finishedAt": "完成時間"
       },
+      "statusFilter": {
+        "title": "依狀態篩選",
+        "sortByStatus": "依狀態排序",
+        "triggerLabel": "狀態，已選 {{selected}}/{{total}} 項",
+        "clear": "顯示全部狀態"
+      },
       "columnHeader": {
         "down": "下載速度",
         "up": "上傳速度"

@@ -575,6 +575,12 @@
         "createdAt": "Дата создания",
         "finishedAt": "Дата завершения"
       },
+      "statusFilter": {
+        "title": "Фильтр по статусу",
+        "sortByStatus": "Сортировка по статусу",
+        "triggerLabel": "Статус: выбрано {{selected}} из {{total}}",
+        "clear": "Показать все статусы"
+      },
       "columnHeader": {
         "down": "Загрузка",
         "up": "Отдача"

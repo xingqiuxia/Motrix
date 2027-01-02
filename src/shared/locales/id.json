@@ -566,6 +566,12 @@
         "createdAt": "Tanggal dibuat",
         "finishedAt": "Tanggal selesai"
       },
+      "statusFilter": {
+        "title": "Filter berdasarkan status",
+        "sortByStatus": "Urutkan berdasarkan status",
+        "triggerLabel": "Status: {{selected}} dari {{total}} dipilih",
+        "clear": "Tampilkan semua status"
+      },
       "columnHeader": {
         "down": "Unduh",
         "up": "Unggah"

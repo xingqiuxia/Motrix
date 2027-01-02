@@ -895,6 +895,12 @@
         "status": "Status",
         "up": "Uploadsnelheid"
       },
+      "statusFilter": {
+        "title": "Filteren op status",
+        "sortByStatus": "Sorteren op status",
+        "triggerLabel": "Status: {{selected}} van {{total}} geselecteerd",
+        "clear": "Alle statussen tonen"
+      },
       "columnHeader": {
         "down": "Download",
         "up": "Upload"

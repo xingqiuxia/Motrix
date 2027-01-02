@@ -895,6 +895,12 @@
         "status": "Status",
         "up": "Opplastingshastighet"
       },
+      "statusFilter": {
+        "title": "Filtrer etter status",
+        "sortByStatus": "Sorter etter status",
+        "triggerLabel": "Status: {{selected}} av {{total}} valgt",
+        "clear": "Vis alle statuser"
+      },
       "columnHeader": {
         "down": "Nedlasting",
         "up": "Opplasting"

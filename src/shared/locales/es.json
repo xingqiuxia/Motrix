@@ -572,6 +572,12 @@
         "createdAt": "Fecha de creación",
         "finishedAt": "Fecha de finalización"
       },
+      "statusFilter": {
+        "title": "Filtrar por estado",
+        "sortByStatus": "Ordenar por estado",
+        "triggerLabel": "Estado: {{selected}} de {{total}} seleccionados",
+        "clear": "Mostrar todos los estados"
+      },
       "columnHeader": {
         "down": "Descarga",
         "up": "Subida"

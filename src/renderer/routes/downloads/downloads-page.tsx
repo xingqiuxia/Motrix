@@ -12,7 +12,7 @@ import { Events } from '@shared/protocol/events'
 import { Queries } from '@shared/protocol/queries'
 import { DEFAULT_APP_SETTINGS } from '@shared/schemas/app-settings'
 import type { AppSettings } from '@shared/types/settings'
-import type { TaskType } from '@shared/types/task'
+import type { TaskStatus, TaskType } from '@shared/types/task'
 import {
   useCallback,
   useEffect,
@@ -32,11 +32,14 @@ import { TASK_HEADER_HEIGHT, TASK_ROW_HEIGHT } from './columns'
 import { DownloadsToolbar } from './downloads-toolbar'
 import {
   applyFilter,
+  countTasksByStatus,
   countTasksByTab,
   countTasksByType,
   type DownloadsTab,
   isValidTab,
+  parseStatusParam,
   parseTypeParam,
+  serializeStatusParam,
   serializeTypeParam,
   taskMatchesQuery,
   taskMatchesTab,
@@ -139,6 +142,10 @@ export function DownloadsPage() {
     [searchParams]
   )
   const query = searchParams.get('q') ?? ''
+  const statuses = useMemo(
+    () => parseStatusParam(searchParams.get('status')),
+    [searchParams]
+  )
   const taskParam = searchParams.get('task')?.trim() || null
   const deepLinkSignature = `${location.key}:${location.pathname}${location.search}`
 
@@ -148,14 +155,28 @@ export function DownloadsPage() {
       countTasksByType(
         tasks.filter(
           (task) =>
-            taskMatchesTab(task, filter) && taskMatchesQuery(task, query)
+            taskMatchesTab(task, filter) &&
+            statuses.includes(task.status) &&
+            taskMatchesQuery(task, query)
         )
       ),
-    [tasks, filter, query]
+    [tasks, filter, query, statuses]
+  )
+  const statusCounts = useMemo(
+    () =>
+      countTasksByStatus(
+        tasks.filter(
+          (task) =>
+            taskMatchesTab(task, filter) &&
+            taskMatchesQuery(task, query) &&
+            (types.length === 0 || types.includes(task.type))
+        )
+      ),
+    [tasks, filter, query, types]
   )
   const filtered = useMemo(
-    () => applyFilter(tasks, filter, types, query),
-    [tasks, filter, types, query]
+    () => applyFilter(tasks, filter, types, query, statuses),
+    [tasks, filter, types, query, statuses]
   )
 
   const onTabChange = useCallback(
@@ -163,9 +184,22 @@ export function DownloadsPage() {
       rememberDownloadsTab(next)
       const nextParams = new URLSearchParams(searchParams)
       nextParams.delete('task')
+      nextParams.delete('status')
       navigate(`/downloads/${next}${nextParams.size ? `?${nextParams}` : ''}`)
     },
     [navigate, searchParams]
+  )
+
+  const onStatusesChange = useCallback(
+    (next: TaskStatus[]) => {
+      const serialized = serializeStatusParam(next)
+      const sp = new URLSearchParams(searchParams)
+      if (serialized === null) sp.delete('status')
+      else sp.set('status', serialized)
+      sp.delete('task')
+      setSearchParams(sp, { replace: true })
+    },
+    [searchParams, setSearchParams]
   )
 
   const onTypesChange = useCallback(
@@ -261,12 +295,14 @@ export function DownloadsPage() {
     const matchesType = types.length === 0 || types.includes(target.type)
     if (
       !taskMatchesTab(target, filter) ||
+      (statuses.length > 0 && !statuses.includes(target.status)) ||
       !matchesType ||
       !taskMatchesQuery(target, query)
     ) {
       consumedDeepLinks.current.add(deepLinkSignature)
       const next = new URLSearchParams(searchParams)
       next.set('task', target.id)
+      next.delete('status')
       next.delete('type')
       next.delete('q')
       navigate(
@@ -292,6 +328,7 @@ export function DownloadsPage() {
     navigate,
     searchParams,
     select,
+    statuses,
     taskParam,
     tasks,
     types,
@@ -409,6 +446,9 @@ export function DownloadsPage() {
         filter={filter}
         search={query}
         onClearSearch={() => onQueryChange('')}
+        statuses={statuses}
+        statusCounts={statusCounts}
+        onStatusesChange={onStatusesChange}
         bottomInset={inspectorInset}
       />
     )

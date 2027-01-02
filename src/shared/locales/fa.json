@@ -895,6 +895,12 @@
         "status": "وضعیت",
         "up": "سرعت بارگذاری"
       },
+      "statusFilter": {
+        "title": "فیلتر بر اساس وضعیت",
+        "sortByStatus": "مرتب‌سازی بر اساس وضعیت",
+        "triggerLabel": "وضعیت: {{selected}} از {{total}} انتخاب شده",
+        "clear": "نمایش همه وضعیت‌ها"
+      },
       "columnHeader": {
         "down": "دانلود",
         "up": "بارگذاری"

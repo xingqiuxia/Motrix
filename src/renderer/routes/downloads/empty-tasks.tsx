@@ -33,6 +33,7 @@ export interface EmptyTasksProps {
   search: string
   hasAnyTasks: boolean
   onClearSearch: () => void
+  onClearStatusFilter?: () => void
 }
 
 export function EmptyTasks({
@@ -40,6 +41,7 @@ export function EmptyTasks({
   search,
   hasAnyTasks,
   onClearSearch,
+  onClearStatusFilter,
 }: EmptyTasksProps) {
   const { t } = useTranslation()
   const reducedMotion = useReducedMotion()
@@ -126,6 +128,13 @@ export function EmptyTasks({
           {t('panel.downloads.empty.noMatchFilter')}
         </EmptyDescription>
       </EmptyHeader>
+      {onClearStatusFilter && (
+        <EmptyContent>
+          <Button size="sm" variant="ghost" onClick={onClearStatusFilter}>
+            {t('panel.downloads.statusFilter.clear')}
+          </Button>
+        </EmptyContent>
+      )}
     </Empty>
   )
 }

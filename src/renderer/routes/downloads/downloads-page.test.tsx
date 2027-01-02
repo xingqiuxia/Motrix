@@ -27,7 +27,7 @@ import {
   useLocation,
   useNavigate,
 } from 'react-router'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DownloadsEntry } from './downloads-entry'
 import { DownloadsPage } from './downloads-page'
 import { useDownloadsSelection } from './store'
@@ -726,6 +726,88 @@ describe('DownloadsPage', () => {
       )
     )
     expect(selectedIds()).toEqual(['b'])
+  })
+})
+
+describe('Downloads status filter', () => {
+  let heightSpy: ReturnType<typeof vi.spyOn>
+  beforeEach(() => {
+    heightSpy = vi
+      .spyOn(Element.prototype, 'clientHeight', 'get')
+      .mockReturnValue(400)
+  })
+  afterEach(() => heightSpy.mockRestore())
+
+  it('shows all rows when no status is selected', async () => {
+    setTaskList({
+      tasks: [
+        task('downloading', TaskStatus.Downloading),
+        task('queued', TaskStatus.Queued),
+        task('completed', TaskStatus.Completed),
+      ],
+    })
+    renderAt('/downloads/all')
+    await waitFor(() =>
+      expect(
+        screen.getByRole('row', { name: 'task downloading' })
+      ).toBeInTheDocument()
+    )
+    expect(screen.getByRole('row', { name: 'task queued' })).toBeInTheDocument()
+    expect(
+      screen.getByRole('row', { name: 'task completed' })
+    ).toBeInTheDocument()
+  })
+
+  it('shows only rows whose statuses are selected in the URL', async () => {
+    setTaskList({
+      tasks: [
+        task('downloading', TaskStatus.Downloading),
+        task('queued', TaskStatus.Queued),
+        task('completed', TaskStatus.Completed),
+      ],
+    })
+    renderAt('/downloads/all?status=downloading,queued')
+    await waitFor(() =>
+      expect(
+        screen.getByRole('row', { name: 'task downloading' })
+      ).toBeInTheDocument()
+    )
+    expect(screen.getByRole('row', { name: 'task queued' })).toBeInTheDocument()
+    expect(
+      screen.queryByRole('row', { name: 'task completed' })
+    ).not.toBeInTheDocument()
+  })
+
+  it('offers clearing an empty status selection from the empty state', async () => {
+    setTaskList({
+      tasks: [task('failed', TaskStatus.Error)],
+    })
+    renderAt('/downloads/error?status=downloading')
+    expect(
+      screen.queryByRole('row', { name: 'task failed' })
+    ).not.toBeInTheDocument()
+    const user = userEvent.setup()
+    await user.click(
+      screen.getByRole('button', { name: 'Show all statuses' })
+    )
+    expect(screen.getByTestId('location')).toHaveTextContent(
+      /^\/downloads\/error$/
+    )
+    await waitFor(() =>
+      expect(
+        screen.getByRole('row', { name: 'task failed' })
+      ).toBeInTheDocument()
+    )
+  })
+
+  it('clears a conflicting status filter to reveal an explicit task deep link', async () => {
+    setTaskList({ tasks: [task('alpha', TaskStatus.Paused)] })
+    renderAt('/downloads/all?status=completed&task=alpha')
+    await waitFor(() => expect(selectedIds()).toEqual(['alpha']))
+    expect(screen.getByTestId('location')).toHaveTextContent(
+      '/downloads/all?task=alpha'
+    )
+    expect(useDownloadsView.getState().inspectorVisible).toBe(true)
   })
 })
 

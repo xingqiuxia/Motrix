@@ -898,6 +898,12 @@
         "status": "Estat",
         "up": "Velocitat de pujada"
       },
+      "statusFilter": {
+        "title": "Filtra per estat",
+        "sortByStatus": "Ordena per estat",
+        "triggerLabel": "Estat: {{selected}} de {{total}} seleccionats",
+        "clear": "Mostra tots els estats"
+      },
       "columnHeader": {
         "down": "Baixada",
         "up": "Pujada"

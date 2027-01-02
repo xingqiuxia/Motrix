@@ -898,6 +898,12 @@
         "status": "État",
         "up": "Débit d’envoi"
       },
+      "statusFilter": {
+        "title": "Filtrer par statut",
+        "sortByStatus": "Trier par statut",
+        "triggerLabel": "Statut : {{selected}} sur {{total}} sélectionnés",
+        "clear": "Afficher tous les statuts"
+      },
       "columnHeader": {
         "down": "Réception",
         "up": "Envoi"

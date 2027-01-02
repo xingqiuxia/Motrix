@@ -907,6 +907,12 @@
         "status": "الحالة",
         "up": "سرعة الرفع"
       },
+      "statusFilter": {
+        "title": "تصفية حسب الحالة",
+        "sortByStatus": "فرز حسب الحالة",
+        "triggerLabel": "الحالة: تم تحديد {{selected}} من {{total}}",
+        "clear": "عرض جميع الحالات"
+      },
       "columnHeader": {
         "down": "تنزيل",
         "up": "الرفع"

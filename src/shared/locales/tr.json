@@ -569,6 +569,12 @@
         "createdAt": "Oluşturulma tarihi",
         "finishedAt": "Tamamlanma tarihi"
       },
+      "statusFilter": {
+        "title": "Duruma göre filtrele",
+        "sortByStatus": "Duruma göre sırala",
+        "triggerLabel": "Durum: {{total}} öğeden {{selected}} tanesi seçildi",
+        "clear": "Tüm durumları göster"
+      },
       "columnHeader": {
         "down": "İndirme",
         "up": "Gönderme"

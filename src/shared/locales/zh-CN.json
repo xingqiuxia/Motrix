@@ -566,6 +566,12 @@
         "createdAt": "创建时间",
         "finishedAt": "完成时间"
       },
+      "statusFilter": {
+        "title": "按状态筛选",
+        "sortByStatus": "按状态排序",
+        "triggerLabel": "状态，已选 {{selected}}/{{total}} 项",
+        "clear": "显示全部状态"
+      },
       "columnHeader": {
         "down": "下载速度",
         "up": "上传速度"
