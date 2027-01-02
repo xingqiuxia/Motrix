@@ -112,6 +112,15 @@ export function countTasksByStatus(
   return counts
 }
 
+/** Menu order: highest task count first, ties keep lifecycle order. */
+export function orderStatusesByCount(
+  counts?: Partial<Record<TaskStatus, number>>
+): TaskStatus[] {
+  return [...STATUS_FILTER_ORDER].sort(
+    (a, b) => (counts?.[b] ?? 0) - (counts?.[a] ?? 0)
+  )
+}
+
 export function countTasksByTab(
   tasks: readonly DownloadTask[]
 ): Record<DownloadsTab, number> {

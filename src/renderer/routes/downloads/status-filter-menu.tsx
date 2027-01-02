@@ -8,7 +8,7 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { TaskStatus as Status, type TaskStatus } from '@shared/types/task'
 import { useTranslation } from 'react-i18next'
-import { STATUS_FILTER_ORDER, toggleStatusFilter } from './filter'
+import { orderStatusesByCount, toggleStatusFilter } from './filter'
 import type { TaskSort } from './sort'
 
 const LABEL_KEY: Record<TaskStatus, string> = {
@@ -40,6 +40,7 @@ export function StatusFilterMenuContent({
   onSort,
 }: StatusFilterMenuContentProps) {
   const { t } = useTranslation()
+  const orderedStatuses = orderStatusesByCount(counts)
 
   return (
     <>
@@ -56,7 +57,7 @@ export function StatusFilterMenuContent({
           </span>
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        {STATUS_FILTER_ORDER.map((status) => (
+        {orderedStatuses.map((status) => (
           <DropdownMenuCheckboxItem
             key={status}
             checked={selected.includes(status)}

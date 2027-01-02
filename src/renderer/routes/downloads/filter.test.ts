@@ -10,6 +10,7 @@ import {
   countTasksByType,
   DOWNLOADS_TABS,
   isValidTab,
+  orderStatusesByCount,
   parseStatusParam,
   parseTypeParam,
   STATUS_FILTER_ORDER,
@@ -226,6 +227,26 @@ describe('status filter', () => {
     expect(counts[TaskStatus.Completed]).toBe(1)
     expect(counts[TaskStatus.Error]).toBe(1)
     expect(counts[TaskStatus.Paused]).toBe(0)
+  })
+
+  it('orders statuses by count descending with lifecycle tie-breaks', () => {
+    expect(
+      orderStatusesByCount({
+        [TaskStatus.Completed]: 1,
+        [TaskStatus.Downloading]: 5,
+        [TaskStatus.Error]: 3,
+      })
+    ).toEqual([
+      TaskStatus.Downloading,
+      TaskStatus.Error,
+      TaskStatus.Completed,
+      TaskStatus.Queued,
+      TaskStatus.FetchingMetadata,
+      TaskStatus.MetadataReady,
+      TaskStatus.Finalizing,
+      TaskStatus.Seeding,
+      TaskStatus.Paused,
+    ])
   })
 })
 

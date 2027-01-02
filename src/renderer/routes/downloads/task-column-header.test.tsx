@@ -227,6 +227,9 @@ describe('TaskColumnHeader', () => {
     const clear = await screen.findByRole('menuitem', {
       name: 'Show all statuses',
     })
+    const options = screen.getAllByRole('menuitemcheckbox')
+    expect(options[0]).toHaveTextContent(/Downloading/)
+    expect(options[1]).toHaveTextContent(/Completed/)
     expect(clear).toHaveAttribute('aria-disabled', 'true')
     const completed = screen.getByRole('menuitemcheckbox', {
       name: /Completed/,
