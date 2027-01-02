@@ -103,7 +103,8 @@
     "reset": "Przywróć",
     "retry": "Spróbuj ponownie",
     "showPassword": "Pokaż hasło",
-    "hidePassword": "Ukryj hasło"
+    "hidePassword": "Ukryj hasło",
+    "add": "Dodaj"
   },
   "quit": {
     "confirm": {
@@ -879,6 +880,12 @@
         "retryDialogTitle": "Ponów pobieranie",
         "retryDialogDescription": "Edytuj parametry żądania dla {{name}}, aby rozpocząć nowe pobieranie. Nieudane zadanie i jego częściowy plik zostaną zachowane.",
         "retryDialogProgress": "Pobieranie {{current}} z {{total}}",
+        "retryAlreadyDownloadedTitle": "Pobieranie już ukończone",
+        "retryAlreadyDownloadedDescription": "„{{name}}” został już pobrany do {{path}}. Pomiń to zadanie lub usuń nieudane zadanie. Pobrany plik zostanie zachowany.",
+        "retryDuplicateTaskTitle": "Plik lub zadanie już istnieje",
+        "retryDuplicateTaskDescription": "W lokalizacji {{path}} istnieje już plik lub zadanie pobierania o nazwie „{{name}}”. Pomiń to zadanie lub usuń nieudane zadanie. Istniejący plik i zadanie zostaną zachowane.",
+        "retryAlreadyDownloadedSkip": "Pomiń zadanie",
+        "retryAlreadyDownloadedDelete": "Usuń nieudane zadanie",
         "downloadToDevice": "Download to this device",
         "revealInFileStation": "Show in File Station",
         "nasFileUnavailable": "File access could not be authorized. Check the account and folder permissions.",
@@ -1147,6 +1154,12 @@
       "fileSelected_many": "Wybrano {{count}} plików",
       "selectAll": "Zaznacz wszystko"
     },
+    "retry": {
+
+      "alreadyDownloaded": "„{{name}}” został już pobrany. Zadanie zostało usunięte; plik pozostaje w {{path}}."
+
+    },
+
     "remove": {
       "title": "Usunąć zadanie z listy?",
       "description": "Zadanie „{{name}}” zostanie usunięte z listy pobierania.",

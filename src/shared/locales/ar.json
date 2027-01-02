@@ -60,7 +60,8 @@
     "reset": "إعادة تعيين",
     "retry": "إعادة المحاولة",
     "save": "حفظ",
-    "showPassword": "إظهار كلمة المرور"
+    "showPassword": "إظهار كلمة المرور",
+    "add": "إضافة"
   },
   "directoryPicker": {
     "back": "رجوع",
@@ -879,6 +880,12 @@
         "retryDialogTitle": "إعادة محاولة التنزيل",
         "retryDialogDescription": "عدّل معلمات طلب {{name}} لبدء تنزيل جديد. ستُحفظ المهمة الفاشلة وملفها الجزئي.",
         "retryDialogProgress": "التنزيل {{current}} من {{total}}",
+        "retryAlreadyDownloadedTitle": "اكتمل التنزيل بالفعل",
+        "retryAlreadyDownloadedDescription": "تم تنزيل «{{name}}» بالفعل في {{path}}. يمكنك تخطي هذه المهمة أو حذف المهمة الفاشلة. يبقى الملف الذي تم تنزيله محفوظًا.",
+        "retryDuplicateTaskTitle": "الملف أو المهمة موجود بالفعل",
+        "retryDuplicateTaskDescription": "يوجد بالفعل ملف أو مهمة تنزيل باسم «{{name}}» في {{path}}. يمكنك تخطي هذه المهمة أو حذف المهمة الفاشلة. يبقى الملف والمهمة الموجودان محفوظين.",
+        "retryAlreadyDownloadedSkip": "تخطي المهمة",
+        "retryAlreadyDownloadedDelete": "حذف المهمة الفاشلة",
         "downloadToDevice": "Download to this device",
         "revealInFileStation": "Show in File Station",
         "nasFileUnavailable": "File access could not be authorized. Check the account and folder permissions.",
@@ -2992,6 +2999,12 @@
       },
       "toast": "المهام التي انقطعت ثم استُعيدت: {{count}}. انقر للمراجعة."
     },
+    "retry": {
+
+      "alreadyDownloaded": "تم تنزيل «{{name}}» بالفعل. تمت إزالة المهمة؛ ويبقى الملف في {{path}}."
+
+    },
+
     "remove": {
       "deleteFilesLabel": "حذف الملفات المنزّلة",
       "description": "ستُزال «{{name}}» من قائمة التنزيلات.",

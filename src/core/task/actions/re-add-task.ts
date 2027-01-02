@@ -1,9 +1,11 @@
+import { rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { assertLegacyTaskNotRecreated } from '@core/legacy-import/legacy-task-policy'
 import { newEngineTaskId } from '@core/lib/ids'
 import type { AppliedDownloadProxyPolicyReader } from '@core/proxy/applied-download-proxy-policy'
 import { admitDownloadSources } from '@core/task/source-admission'
 import { AppError, ErrorCode } from '@shared/errors'
+import { Events } from '@shared/protocol/events'
 import { parseDirectReplayRecipe } from '@shared/schemas/direct-replay-recipe'
 import type { DownloadTask } from '@shared/types/task'
 import {
@@ -16,6 +18,7 @@ import {
   canRebuildTaskInputs,
   canReseed,
   canRetry,
+  isStoppedTaskStatus,
   isTorrentLike,
 } from '@shared/types/task-actions'
 import type {
@@ -70,6 +73,14 @@ export interface ReAddTaskDeps extends TaskActionDeps {
    * restart path refuses rather than letting aria2 trip over the stale file.
    */
   fileCleanupService?: FileCleanupService
+  /**
+   * Record-only removal used when a retry finds the final file already
+   * downloaded. Wired by the shells to `removeTask(id, { deleteWithFiles:
+   * false })`, so the downloaded file is kept and only the stale record
+   * disappears. Absent at a call site (e.g. restore/reuse paths), the retry
+   * falls through to the normal re-add flow.
+   */
+  removeRecordOnly?: (taskId: string) => Promise<void>
 }
 
 async function bestEffortRemove(
@@ -592,6 +603,54 @@ export async function reAddTask(
 }
 
 /**
+ * A retry only means "start again" when the final file is missing. If the
+ * completed file is already on disk with content — e.g. the download finished
+ * but the task still shows Error because a follow-up step failed — re-adding
+ * would just download a second copy. The caller then tells the user the file
+ * is already downloaded and drops the stale record instead.
+ */
+async function finalFileAlreadyDownloaded(
+  task: DownloadTask
+): Promise<boolean> {
+  if (!task.finalPath || !task.finalName) return false
+  try {
+    const info = await stat(task.finalPath)
+    return info.isFile() && info.size > 0
+  } catch {
+    return false
+  }
+}
+
+/**
+ * A zero-byte final file is a leftover from an interrupted rename or a
+ * download that wrote nothing. Delete it before re-adding so the engine's
+ * no-replace finalize does not trip over the stale placeholder. Best-effort:
+ * if the unlink fails, the re-add proceeds and the engine surfaces the real
+ * error instead of being blocked here.
+ */
+async function discardEmptyFinalFile(
+  task: DownloadTask,
+  log: Logger
+): Promise<void> {
+  if (!task.finalPath || !task.finalName) return
+  let info: Awaited<ReturnType<typeof stat>>
+  try {
+    info = await stat(task.finalPath)
+  } catch {
+    return
+  }
+  if (!info.isFile() || info.size !== 0) return
+  try {
+    await rm(task.finalPath, { force: true })
+  } catch (err) {
+    log.warn(
+      { taskId: task.id, finalPath: task.finalPath, err: String(err) },
+      'reAddTask: could not remove empty final file; retrying anyway'
+    )
+  }
+}
+
+/**
  * Own the public task ID before reading its current engine GID and retain that
  * ownership until the replacement is durable and published. Otherwise remove
  * can delete the parent while addTorrent/createDownload is in flight, and a
@@ -605,7 +664,26 @@ async function reAddTaskUnderMutation(
 ): Promise<void> {
   const task = getTaskOrWarn(deps, taskId, 'reAddTask')
   if (!task) return
+  // The final file is already downloaded: retrying would fetch a second copy.
+  // Tell the user and remove only the stale record (the file stays on disk).
+  // Gated on the same stopped/retryable states the button is offered in, so a
+  // Completed reseed or a live task with a stray file is never short-circuited.
+  if (
+    deps.removeRecordOnly &&
+    (canRetry(task) || (canReseed(task) && isStoppedTaskStatus(task.status))) &&
+    (await finalFileAlreadyDownloaded(task))
+  ) {
+    deps.eventBus.emit(Events.ToastShow, {
+      key: 'task.retry.alreadyDownloaded',
+      params: { name: task.finalName || task.name, path: task.finalPath },
+    })
+    await deps.removeRecordOnly(taskId)
+    return
+  }
   await deps.authorizeTaskWrite?.(task)
+  // A zero-byte final file is not a download — remove it first so the retry
+  // does not collide with the stale placeholder.
+  await discardEmptyFinalFile(task, deps.log)
   const nativeInput = directTaskRetryInput(task)
   if (
     nativeInput &&

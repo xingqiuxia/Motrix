@@ -103,7 +103,8 @@
     "reset": "重設",
     "retry": "重試",
     "showPassword": "顯示密碼",
-    "hidePassword": "隱藏密碼"
+    "hidePassword": "隱藏密碼",
+    "add": "新增"
   },
   "quit": {
     "confirm": {
@@ -849,6 +850,12 @@
         "retryDialogTitle": "重試下載",
         "retryDialogDescription": "修改 {{name}} 的請求參數以開始新下載。原失敗任務和部分檔案將保留。",
         "retryDialogProgress": "第 {{current}} 項，共 {{total}} 項",
+        "retryAlreadyDownloadedTitle": "檔案已下載完成",
+        "retryAlreadyDownloadedDescription": "檔案「{{name}}」已下載完成，儲存在 {{path}}。你可以略過此任務，或刪除這筆錯誤任務記錄；已下載的檔案會保留。",
+        "retryDuplicateTaskTitle": "同名檔案或任務已存在",
+        "retryDuplicateTaskDescription": "目標位置 {{path}} 已存在同名檔案「{{name}}」或下載任務。你可以略過此任務，或刪除這筆錯誤任務記錄；已有檔案和任務會保留。",
+        "retryAlreadyDownloadedSkip": "略過任務",
+        "retryAlreadyDownloadedDelete": "刪除該錯誤任務",
         "downloadToDevice": "下載到此裝置",
         "revealInFileStation": "在 File Station 中顯示",
         "nasFileUnavailable": "無法授權存取檔案，請檢查目前帳號和目錄權限。",
@@ -1111,6 +1118,12 @@
       "fileSelected_other": "已選取 {{count}} 個檔案",
       "selectAll": "全選"
     },
+    "retry": {
+
+      "alreadyDownloaded": "「{{name}}」已成功下載，任務已移除，檔案保留在 {{path}}。"
+
+    },
+
     "remove": {
       "title": "移除任務？",
       "description": "「{{name}}」將從下載清單中移除。",

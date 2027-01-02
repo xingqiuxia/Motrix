@@ -1,7 +1,9 @@
 import type { PageFetchResponse } from '@core/parser/page-link-parser'
 import {
+  crawlPageListings,
   extractPageLinks,
   extractPageLinksFromCandidates,
+  extractPageListing,
   PageLinkParser,
 } from '@core/parser/page-link-parser'
 import { ErrorCode } from '@shared/errors'
@@ -41,7 +43,14 @@ describe('extractPageLinks', () => {
       pageUrl: PAGE,
       finalUrl: PAGE,
       html,
-      extensionFilter: new Set(['.mkv', '.pdf', '.exe', '.mp4', '.jpg', '.zip']),
+      extensionFilter: new Set([
+        '.mkv',
+        '.pdf',
+        '.exe',
+        '.mp4',
+        '.jpg',
+        '.zip',
+      ]),
     })
 
     expect(result.title).toBe('My Files & Stuff')
@@ -260,6 +269,34 @@ describe('extractPageLinks', () => {
     ])
   })
 
+  it('collapses HuggingFace viewer and resolve?download=true rows into one link', () => {
+    // Regression: hf-mirror tree rows render both `/blob/…` (file name) and
+    // `/resolve/…?download=true` (size/download) anchors. The query string
+    // used to keep the two rows apart, surfacing every file twice.
+    const page =
+      'https://hf-mirror.com/meta-models/Muse-Glimmer-1.5-30B-NVFP4/tree/main'
+    const html = `
+      <a href="/meta-models/Muse-Glimmer-1.5-30B-NVFP4/blob/main/model-00001-of-00002.safetensors">model-00001-of-00002.safetensors</a>
+      <a href="/meta-models/Muse-Glimmer-1.5-30B-NVFP4/resolve/main/model-00001-of-00002.safetensors?download=true">4 GB</a>
+      <a href="/meta-models/Muse-Glimmer-1.5-30B-NVFP4/blob/main/model-00002-of-00002.safetensors">model-00002-of-00002.safetensors</a>
+      <a href="/meta-models/Muse-Glimmer-1.5-30B-NVFP4/resolve/main/model-00002-of-00002.safetensors?download=true">xet</a>
+    `
+    const result = extractPageLinks({
+      pageUrl: page,
+      finalUrl: page,
+      html,
+      extensionFilter: new Set(['.safetensors']),
+    })
+    expect(result.links.map((l) => l.url)).toEqual([
+      'https://hf-mirror.com/meta-models/Muse-Glimmer-1.5-30B-NVFP4/resolve/main/model-00001-of-00002.safetensors',
+      'https://hf-mirror.com/meta-models/Muse-Glimmer-1.5-30B-NVFP4/resolve/main/model-00002-of-00002.safetensors',
+    ])
+    expect(result.links.map((l) => l.filename)).toEqual([
+      'model-00001-of-00002.safetensors',
+      'model-00002-of-00002.safetensors',
+    ])
+  })
+
   it('leaves non-viewer URLs untouched on rewrite hosts', () => {
     const html = `<a href="https://modelscope.cn/api/v1/models/Qwen/Qwen3.8-Flash-Next/repo/model.safetensors">f</a>`
     const result = extractPageLinks({
@@ -291,6 +328,28 @@ describe('extractPageLinks', () => {
     expect(result.links.map((l) => l.url)).toEqual([
       'https://modelscope.cn/models/o/m/resolve/master/model.safetensors',
     ])
+  })
+
+  it('keeps whitelist-skipped files in a trailing skippedLinks list', () => {
+    const html = `
+      <a href="https://cdn.example.com/os.iso">iso</a>
+      <a href="https://cdn.example.com/readme.txt">txt</a>
+      <a href="https://cdn.example.com/model.gguf">gguf</a>
+      <a href="https://cdn.example.com/noext">noext</a>
+    `
+    const result = extractPageLinks({
+      pageUrl: PAGE,
+      finalUrl: PAGE,
+      html,
+      extensionFilter: new Set(['.iso', '.gguf']),
+    })
+    expect(result.links.map((l) => l.filename)).toEqual([
+      'os.iso',
+      'model.gguf',
+    ])
+    // Skipped files trail the matches and their indices continue after them.
+    expect(result.skippedLinks?.map((l) => l.filename)).toEqual(['readme.txt'])
+    expect(result.skippedLinks?.map((l) => l.index)).toEqual([2])
   })
 })
 
@@ -326,6 +385,103 @@ describe('extractPageLinksFromCandidates', () => {
     expect(result.title).toBeNull()
     expect(result.links.map((l) => l.url)).toEqual([
       'https://example.com/downloads/a.zip',
+    ])
+  })
+})
+
+describe('subdirectory expansion', () => {
+  it('collects HuggingFace tree subdirectory links as crawl targets', () => {
+    const page =
+      'https://hf-mirror.com/ultimaterex/Qwen4-35B-A3B-W4A16-AutoRound/tree/main'
+    const html = `
+      <a href="/ultimaterex/Qwen4-35B-A3B-W4A16-AutoRound/tree/main/scripts">scripts</a>
+      <a href="/ultimaterex/Qwen4-35B-A3B-W4A16-AutoRound/tree/main/vllm-patch">vllm-patch</a>
+      <a href="/ultimaterex/Qwen4-35B-A3B-W4A16-AutoRound/blob/main/README.md">README.md</a>
+      <a href="/ultimaterex/Qwen4-35B-A3B-W4A16-AutoRound/resolve/main/README.md?download=true">1 kB</a>
+    `
+    const listing = extractPageListing({
+      pageUrl: page,
+      finalUrl: page,
+      html,
+      extensionFilter: new Set(['.md']),
+    })
+    expect(listing.directories).toEqual([
+      'https://hf-mirror.com/ultimaterex/Qwen4-35B-A3B-W4A16-AutoRound/tree/main/scripts',
+      'https://hf-mirror.com/ultimaterex/Qwen4-35B-A3B-W4A16-AutoRound/tree/main/vllm-patch',
+    ])
+    expect(listing.result.links.map((l) => l.url)).toEqual([
+      'https://hf-mirror.com/ultimaterex/Qwen4-35B-A3B-W4A16-AutoRound/resolve/main/README.md',
+    ])
+  })
+
+  it('never treats the root tree listing as a subdirectory', () => {
+    const page = 'https://hf-mirror.com/owner/repo/tree/main'
+    const listing = extractPageListing({
+      pageUrl: page,
+      finalUrl: page,
+      html: '<a href="/owner/repo/tree/main">main</a>',
+      extensionFilter: new Set(['.md']),
+    })
+    expect(listing.directories).toEqual([])
+  })
+
+  it('ignores repository chrome links on HuggingFace hosts', () => {
+    // The repo root link carries the repo's own name, whose dots look like an
+    // extension (`Muse-Glimmer-1.5-30B-NVFP4` → `.5-30b-nvfp4`). It must not
+    // surface as a file (not even as a skipped one).
+    const page =
+      'https://hf-mirror.com/meta-models/Muse-Glimmer-1.5-30B-NVFP4/tree/main'
+    const html = `
+      <a href="/meta-models/Muse-Glimmer-1.5-30B-NVFP4">Muse-Glimmer-1.5-30B-NVFP4</a>
+      <a href="/meta-models/Muse-Glimmer-1.5-30B-NVFP4/commits/main">History</a>
+      <a href="/meta-models/Muse-Glimmer-1.5-30B-NVFP4/blob/main/config.json">config.json</a>
+    `
+    const listing = extractPageListing({
+      pageUrl: page,
+      finalUrl: page,
+      html,
+      extensionFilter: new Set(['.json']),
+    })
+    expect(listing.result.links.map((l) => l.filename)).toEqual(['config.json'])
+    expect(listing.result.skippedLinks).toEqual([])
+    expect(listing.directories).toEqual([])
+  })
+
+  it('skips failing subdirectories and honors the depth cap', async () => {
+    const page = 'https://hf-mirror.com/owner/repo/tree/main'
+    const root = extractPageListing({
+      pageUrl: page,
+      finalUrl: page,
+      html: `
+        <a href="/owner/repo/tree/main/broken">broken</a>
+        <a href="/owner/repo/tree/main/ok">ok</a>
+      `,
+      extensionFilter: new Set(['.md']),
+    })
+    const parsed: string[] = []
+    const result = await crawlPageListings({
+      first: root,
+      maxDepth: 1,
+      parseListing: async (url) => {
+        parsed.push(url)
+        if (url.endsWith('/broken')) throw new Error('404')
+        return extractPageListing({
+          pageUrl: url,
+          finalUrl: url,
+          html: `
+            <a href="/owner/repo/blob/main/ok/readme.md">readme.md</a>
+            <a href="/owner/repo/tree/main/ok/deeper">deeper</a>
+          `,
+          extensionFilter: new Set(['.md']),
+        })
+      },
+    })
+    expect(parsed).toEqual([
+      'https://hf-mirror.com/owner/repo/tree/main/broken',
+      'https://hf-mirror.com/owner/repo/tree/main/ok',
+    ])
+    expect(result.links.map((l) => l.url)).toEqual([
+      'https://hf-mirror.com/owner/repo/resolve/main/ok/readme.md',
     ])
   })
 })
@@ -419,5 +575,58 @@ describe('PageLinkParser.parse', () => {
     expect(result.links.map((l) => l.url)).toEqual([
       'https://example.com/a.zip',
     ])
+  })
+
+  it('expands HuggingFace subdirectory listings recursively', async () => {
+    const root = 'https://hf-mirror.com/owner/repo/tree/main'
+    const pages: Record<string, string> = {
+      [root]: `
+        <a href="/owner/repo/tree/main/scripts">scripts</a>
+        <a href="/owner/repo/blob/main/README.md">README.md</a>
+        <a href="/owner/repo/resolve/main/README.md?download=true">README.md</a>
+      `,
+      'https://hf-mirror.com/owner/repo/tree/main/scripts': `
+        <a href="/owner/repo/tree/main/scripts/nested">nested</a>
+        <a href="/owner/repo/blob/main/scripts/run.sh">run.sh</a>
+        <a href="/owner/repo/blob/main/scripts/notes.txt">notes.txt</a>
+      `,
+      'https://hf-mirror.com/owner/repo/tree/main/scripts/nested': `
+        <a href="/owner/repo/blob/main/scripts/nested/deep.py">deep.py</a>
+      `,
+    }
+    const fetchMock = vi.fn(async (input: string) => {
+      const html = pages[input]
+      return html === undefined
+        ? fakeResponse('', { ok: false, status: 404 })
+        : fakeResponse(html, { url: input })
+    })
+    const parser = new PageLinkParser({
+      fetch: fetchMock,
+      extensionFilter: new Set(['.md', '.sh', '.py']),
+    })
+    const result = await parser.parse({ url: root })
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(result.links.map((l) => l.url)).toEqual([
+      'https://hf-mirror.com/owner/repo/resolve/main/README.md',
+      'https://hf-mirror.com/owner/repo/resolve/main/scripts/run.sh',
+      'https://hf-mirror.com/owner/repo/resolve/main/scripts/nested/deep.py',
+    ])
+    expect(result.links.map((l) => l.index)).toEqual([0, 1, 2])
+    // Nested files keep their repository-relative path; root files omit it.
+    expect(result.links.map((l) => l.relativePath)).toEqual([
+      undefined,
+      'scripts/run.sh',
+      'scripts/nested/deep.py',
+    ])
+    expect(result.links.map((l) => l.filename)).toEqual([
+      'README.md',
+      'run.sh',
+      'deep.py',
+    ])
+    // Files outside the whitelist survive in skippedLinks, after the matches.
+    expect(result.skippedLinks?.map((l) => l.relativePath)).toEqual([
+      'scripts/notes.txt',
+    ])
+    expect(result.skippedLinks?.map((l) => l.index)).toEqual([3])
   })
 })

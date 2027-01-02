@@ -103,7 +103,8 @@
     "reset": "Ripristina",
     "retry": "Riprova",
     "showPassword": "Mostra password",
-    "hidePassword": "Nascondi password"
+    "hidePassword": "Nascondi password",
+    "add": "Aggiungi"
   },
   "quit": {
     "confirm": {
@@ -869,6 +870,12 @@
         "retryDialogTitle": "Riprova il download",
         "retryDialogDescription": "Modifica i parametri della richiesta per {{name}} per avviare un nuovo download. L’attività non riuscita e il suo file parziale verranno conservati.",
         "retryDialogProgress": "Download {{current}} di {{total}}",
+        "retryAlreadyDownloadedTitle": "Download già completato",
+        "retryAlreadyDownloadedDescription": "“{{name}}” è già stato scaricato in {{path}}. Salta questa attività o elimina l’attività non riuscita. Il file scaricato viene mantenuto.",
+        "retryDuplicateTaskTitle": "File o attività già esistente",
+        "retryDuplicateTaskDescription": "Esiste già un file o un’attività di download chiamata “{{name}}” in {{path}}. Salta questa attività o elimina l’attività non riuscita. Il file e l’attività esistenti vengono mantenuti.",
+        "retryAlreadyDownloadedSkip": "Salta attività",
+        "retryAlreadyDownloadedDelete": "Elimina attività non riuscita",
         "downloadToDevice": "Download to this device",
         "revealInFileStation": "Show in File Station",
         "nasFileUnavailable": "File access could not be authorized. Check the account and folder permissions.",
@@ -1135,6 +1142,12 @@
       "fileSelected_many": "{{count}} file selezionati",
       "selectAll": "Seleziona tutto"
     },
+    "retry": {
+
+      "alreadyDownloaded": "“{{name}}” è già stato scaricato. Il processo è stato rimosso; il file rimane in {{path}}."
+
+    },
+
     "remove": {
       "title": "Rimuovere l’attività?",
       "description": "L’attività “{{name}}” verrà rimossa dall’elenco dei download.",

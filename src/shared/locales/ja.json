@@ -103,7 +103,8 @@
     "reset": "リセット",
     "retry": "再試行",
     "showPassword": "パスワードを表示",
-    "hidePassword": "パスワードを非表示"
+    "hidePassword": "パスワードを非表示",
+    "add": "追加"
   },
   "quit": {
     "confirm": {
@@ -849,6 +850,12 @@
         "retryDialogTitle": "ダウンロードを再試行",
         "retryDialogDescription": "{{name}} のリクエストパラメーターを編集して、新しいダウンロードを開始します。失敗したタスクと未完了ファイルは保持されます。",
         "retryDialogProgress": "{{total}} 件中 {{current}} 件目",
+        "retryAlreadyDownloadedTitle": "ダウンロードは完了済みです",
+        "retryAlreadyDownloadedDescription": "「{{name}}」は {{path}} にダウンロード済みです。タスクをスキップするか、失敗したタスクを削除してください。ダウンロード済みのファイルは保持されます。",
+        "retryDuplicateTaskTitle": "同名のファイルまたはタスクが既に存在します",
+        "retryDuplicateTaskDescription": "{{path}} には同名のファイルまたはダウンロードタスク「{{name}}」が既に存在します。タスクをスキップするか、失敗したタスクを削除してください。既存のファイルとタスクは保持されます。",
+        "retryAlreadyDownloadedSkip": "タスクをスキップ",
+        "retryAlreadyDownloadedDelete": "失敗したタスクを削除",
         "downloadToDevice": "Download to this device",
         "revealInFileStation": "Show in File Station",
         "nasFileUnavailable": "File access could not be authorized. Check the account and folder permissions.",
@@ -1111,6 +1118,12 @@
       "fileSelected_other": "{{count}} 個のファイルを選択",
       "selectAll": "すべて選択"
     },
+    "retry": {
+
+      "alreadyDownloaded": "「{{name}}」は既にダウンロード済みです。タスクを削除しました。ファイルは {{path}} に残っています。"
+
+    },
+
     "remove": {
       "title": "タスクを削除しますか？",
       "description": "「{{name}}」をダウンロード一覧から削除します。",

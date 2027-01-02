@@ -60,7 +60,8 @@
     "reset": "Restablir",
     "retry": "Tornar-ho a provar",
     "save": "Desar",
-    "showPassword": "Mostrar la contrasenya"
+    "showPassword": "Mostrar la contrasenya",
+    "add": "Afegeix"
   },
   "directoryPicker": {
     "back": "Enrere",
@@ -870,6 +871,12 @@
         "retryDialogTitle": "Torna a provar la baixada",
         "retryDialogDescription": "Edita els paràmetres de la sol·licitud de {{name}} per iniciar una baixada nova. Es conservaran la tasca fallida i el fitxer parcial.",
         "retryDialogProgress": "Baixada {{current}} de {{total}}",
+        "retryAlreadyDownloadedTitle": "La descàrrega ja s’ha completat",
+        "retryAlreadyDownloadedDescription": "«{{name}}» ja s’ha descarregat a {{path}}. Omet aquesta tasca o elimina la tasca fallida. El fitxer descarregat es conserva.",
+        "retryDuplicateTaskTitle": "El fitxer o la tasca ja existeix",
+        "retryDuplicateTaskDescription": "Ja existeix un fitxer o una tasca de descàrrega anomenat «{{name}}» a {{path}}. Omet aquesta tasca o elimina la tasca fallida. El fitxer i la tasca existents es conserven.",
+        "retryAlreadyDownloadedSkip": "Omet la tasca",
+        "retryAlreadyDownloadedDelete": "Elimina la tasca fallida",
         "downloadToDevice": "Download to this device",
         "revealInFileStation": "Show in File Station",
         "nasFileUnavailable": "File access could not be authorized. Check the account and folder permissions.",
@@ -2935,6 +2942,12 @@
       },
       "toast": "Tasques interrompudes recuperades: {{count}}. Feu clic per revisar-les."
     },
+    "retry": {
+
+      "alreadyDownloaded": "«{{name}}» ja s’havia descarregat. La tasca s’ha eliminat; l’arxiu es queda a {{path}}."
+
+    },
+
     "remove": {
       "deleteFilesLabel": "Eliminar els fitxers baixats",
       "description": "La tasca «{{name}}» se suprimirà de la llista de baixades.",

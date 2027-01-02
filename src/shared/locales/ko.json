@@ -103,7 +103,8 @@
     "reset": "초기화",
     "retry": "다시 시도",
     "showPassword": "비밀번호 표시",
-    "hidePassword": "비밀번호 숨기기"
+    "hidePassword": "비밀번호 숨기기",
+    "add": "추가"
   },
   "quit": {
     "confirm": {
@@ -849,6 +850,12 @@
         "retryDialogTitle": "다운로드 재시도",
         "retryDialogDescription": "{{name}}의 요청 매개변수를 편집하여 새 다운로드를 시작하세요. 실패한 작업과 부분 파일은 유지됩니다.",
         "retryDialogProgress": "{{total}}개 중 {{current}}번째 다운로드",
+        "retryAlreadyDownloadedTitle": "다운로드가 이미 완료됨",
+        "retryAlreadyDownloadedDescription": "“{{name}}”이(가) {{path}}에 이미 다운로드되었습니다. 작업을 건너뛰거나 실패한 작업을 삭제하세요. 다운로드된 파일은 유지됩니다.",
+        "retryDuplicateTaskTitle": "같은 이름의 파일 또는 작업이 이미 있습니다",
+        "retryDuplicateTaskDescription": "{{path}}에 같은 이름의 파일 또는 다운로드 작업 “{{name}}”이(가) 이미 있습니다. 작업을 건너뛰거나 실패한 작업을 삭제하세요. 기존 파일과 작업은 유지됩니다.",
+        "retryAlreadyDownloadedSkip": "작업 건너뛰기",
+        "retryAlreadyDownloadedDelete": "실패한 작업 삭제",
         "downloadToDevice": "Download to this device",
         "revealInFileStation": "Show in File Station",
         "nasFileUnavailable": "File access could not be authorized. Check the account and folder permissions.",
@@ -1111,6 +1118,12 @@
       "fileSelected_other": "파일 {{count}}개 선택됨",
       "selectAll": "모두 선택"
     },
+    "retry": {
+
+      "alreadyDownloaded": "“{{name}}”은 이미 다운로드되었습니다. 작업은 제거되었으며 파일은 {{path}}에 남아 있습니다."
+
+    },
+
     "remove": {
       "title": "작업을 제거하시겠습니까?",
       "description": "다운로드 목록에서 “{{name}}” 작업을 제거합니다.",

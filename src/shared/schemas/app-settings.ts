@@ -82,6 +82,12 @@ export const DEFAULT_AUTOPARSER_FILE_EXTENSION_WHITELIST: string[] = [
   '.onnx',
   '.bin',
   '.msgpack',
+  // Model scripts / configs
+  '.py',
+  '.sh',
+  '.model',
+  '.jinja',
+  '.patch',
 ]
 
 export const appSettingsSchema = z.object({

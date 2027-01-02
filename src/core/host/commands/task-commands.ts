@@ -83,8 +83,8 @@ import {
   taskIdsPayloadSchema,
 } from '@shared/schemas/bulk-task-command'
 import { moveTasksPayloadSchema } from '@shared/schemas/move-tasks'
-import { NotificationKinds } from '@shared/types/notification'
 import { removeTaskPayloadSchema } from '@shared/schemas/remove-task'
+import { NotificationKinds } from '@shared/types/notification'
 import type { DownloadTask } from '@shared/types/task'
 import { TaskStatus } from '@shared/types/task'
 import { canRetryMagnetMetadata } from '@shared/types/task-actions'
@@ -326,6 +326,29 @@ export function buildCoreTaskCommands(
     publishTaskUpdateNow,
   }
 
+  const removeDeps = {
+    discardMediaSelection: ctx.mediaSelections
+      ? (id: string) => ctx.mediaSelections?.discardTask(id)
+      : undefined,
+    authorizeTaskRemoval: ctx.authorizeTaskRemoval,
+    fileCleanupForTask: ctx.fileCleanupForTask,
+    cancelMedia: ctx.cancelMedia,
+    taskManager,
+    adapter,
+    log,
+    fileCleanupService,
+    mediaMetaStore,
+    torrentMetaStore,
+    eventBus,
+    db: motrixDatabase,
+    magnetTracker,
+    taskPersistence,
+    deleteParentTasks,
+    runTaskMutation,
+    publishTaskUpdate,
+    publishTaskUpdateNow,
+  }
+
   const reAddDeps = {
     authorizeTaskWrite: ctx.authorizeTaskWrite,
     authorizeTaskRemoval: ctx.authorizeTaskRemoval,
@@ -351,6 +374,10 @@ export function buildCoreTaskCommands(
     },
     directResourceProxyPolicy:
       appliedDownloadProxyPolicy ?? UNAVAILABLE_APPLIED_DOWNLOAD_PROXY_POLICY,
+    // Retry finding the final file already downloaded: drop the stale record
+    // only — removeTask with deleteWithFiles:false keeps the file on disk.
+    removeRecordOnly: (id: string) =>
+      removeTask(id, { deleteWithFiles: false }, removeDeps),
   }
 
   const btStorage =
@@ -393,29 +420,6 @@ export function buildCoreTaskCommands(
 
   // DNS 回退消费者与手动 ReAddTasks 共享同一套重试依赖
   ctx.bindTaskRetry?.((id) => reAddTask(id, reAddDeps))
-
-  const removeDeps = {
-    discardMediaSelection: ctx.mediaSelections
-      ? (id: string) => ctx.mediaSelections?.discardTask(id)
-      : undefined,
-    authorizeTaskRemoval: ctx.authorizeTaskRemoval,
-    fileCleanupForTask: ctx.fileCleanupForTask,
-    cancelMedia: ctx.cancelMedia,
-    taskManager,
-    adapter,
-    log,
-    fileCleanupService,
-    mediaMetaStore,
-    torrentMetaStore,
-    eventBus,
-    db: motrixDatabase,
-    magnetTracker,
-    taskPersistence,
-    deleteParentTasks,
-    runTaskMutation,
-    publishTaskUpdate,
-    publishTaskUpdateNow,
-  }
 
   async function activatePluginsForTask(
     taskType: 'http' | 'bt' | 'magnet',

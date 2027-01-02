@@ -41,6 +41,7 @@ import type { MediaMetaStore } from '@core/task/media-meta-store'
 import { slimTasksForBroadcast } from '@core/task/slim-task-for-broadcast'
 import type { TaskManager } from '@core/task/task-manager'
 import type { TrackerManager } from '@core/tracker'
+import { INCOMPLETE_SUFFIX } from '@shared/constants/incomplete'
 import type { SupportedLocale } from '@shared/constants/locales'
 import type { QueryHandlerMap } from '@shared/protocol/handler-types'
 import { Queries } from '@shared/protocol/queries'
@@ -51,7 +52,30 @@ import {
 import { PluginLogRequestSchema } from '@shared/schemas/plugin-logs'
 import { taskTrackerRequestSchema } from '@shared/schemas/task-tracker'
 import type { GetTransferStatsParams } from '@shared/types/stats'
+import type { DownloadTask } from '@shared/types/task'
+import { isStoppedTaskStatus } from '@shared/types/task-actions'
 import type { GetTaskActivityParams } from '@shared/types/task-activity'
+
+function activeDestinationOwnerId(
+  taskManager: TaskManager,
+  task: DownloadTask
+): string | undefined {
+  if (!task.finalPath) return undefined
+  const normalize = (value: string) =>
+    process.platform === 'win32'
+      ? path.win32.normalize(value).toLowerCase()
+      : path.posix.normalize(value)
+  const stagingPath = normalize(`${task.finalPath}${INCOMPLETE_SUFFIX}`)
+  return taskManager
+    .getAll()
+    .find(
+      (other) =>
+        other.id !== task.id &&
+        !isStoppedTaskStatus(other.status) &&
+        Boolean(other.diskPath) &&
+        normalize(other.diskPath) === stagingPath
+    )?.id
+}
 
 /** Electron 与 Server 双端共享查询处理器所需的宿主无关依赖集合。 */
 export interface CoreQueryContext {
@@ -278,18 +302,26 @@ export function buildCoreQueryHandlers(ctx: CoreQueryContext): QueryHandlerMap {
       const { taskId } = checkTaskFileExistsPayloadSchema.parse(payload)
       const task = taskManager.getById(taskId)
       if (!task) return { exists: false, unavailable: true }
+      const activeOwnerTaskId = activeDestinationOwnerId(taskManager, task)
+      const withOwner = (
+        result: CheckTaskFileExistsResult
+      ): CheckTaskFileExistsResult =>
+        activeOwnerTaskId ? { ...result, activeOwnerTaskId } : result
 
       try {
         const outputPath = normalizeTaskOutputPath(
           task.finalPath || task.diskPath,
           process.platform
         )
-        await stat(outputPath)
-        return { exists: true }
+        const info = await stat(outputPath)
+        return withOwner(
+          info.isFile() ? { exists: true, size: info.size } : { exists: true }
+        )
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code
-        if (code === 'ENOENT' || code === 'ENOTDIR') return { exists: false }
-        return { exists: false, unavailable: true }
+        if (code === 'ENOENT' || code === 'ENOTDIR')
+          return withOwner({ exists: false })
+        return withOwner({ exists: false, unavailable: true })
       }
     },
   }

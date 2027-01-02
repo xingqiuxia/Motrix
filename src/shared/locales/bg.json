@@ -60,7 +60,8 @@
     "reset": "Нулиране",
     "retry": "Повторен опит",
     "save": "Запазване",
-    "showPassword": "Показване на паролата"
+    "showPassword": "Показване на паролата",
+    "add": "Добавяне"
   },
   "directoryPicker": {
     "back": "Назад",
@@ -867,6 +868,12 @@
         "retryDialogTitle": "Повторен опит за изтегляне",
         "retryDialogDescription": "Редактирайте параметрите на заявката за {{name}}, за да започнете ново изтегляне. Неуспешната задача и частичният ѝ файл ще бъдат запазени.",
         "retryDialogProgress": "Изтегляне {{current}} от {{total}}",
+        "retryAlreadyDownloadedTitle": "Изтеглянето вече е завършено",
+        "retryAlreadyDownloadedDescription": "„{{name}}“ вече е изтеглен в {{path}}. Пропуснете задачата или изтрийте неуспешната задача. Изтегленият файл се запазва.",
+        "retryDuplicateTaskTitle": "Файлът или задачата вече съществува",
+        "retryDuplicateTaskDescription": "В {{path}} вече съществува файл или задача за изтегляне с име „{{name}}“. Пропуснете задачата или изтрийте неуспешната задача. Съществуващият файл и задача се запазват.",
+        "retryAlreadyDownloadedSkip": "Пропускане на задачата",
+        "retryAlreadyDownloadedDelete": "Изтриване на неуспешната задача",
         "downloadToDevice": "Download to this device",
         "revealInFileStation": "Show in File Station",
         "nasFileUnavailable": "File access could not be authorized. Check the account and folder permissions.",
@@ -2916,6 +2923,12 @@
       },
       "toast": "Възстановени прекъснати задачи: {{count}}. Щракнете за преглед."
     },
+    "retry": {
+
+      "alreadyDownloaded": "„{{name}}“ вече е изтеглен. Задачата е премахната; файлът остава на {{path}}."
+
+    },
+
     "remove": {
       "deleteFilesLabel": "Изтриване на изтеглените файлове",
       "description": "Задачата „{{name}}“ ще бъде премахната от списъка с изтегляния.",

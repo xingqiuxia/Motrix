@@ -172,6 +172,83 @@ describe('autoparser submission (formValuesToTaskCreateRequests)', () => {
     })
   })
 
+  it('mirrors subdirectory links under nested save directories', () => {
+    const nested = {
+      ...parseResult,
+      links: [
+        {
+          index: 0,
+          url: 'https://example.com/models/foo/resolve/main/scripts/run.sh',
+          filename: 'run.sh',
+          relativePath: 'scripts/nested/run.sh',
+          extension: '.sh',
+          size: null,
+        },
+        {
+          index: 1,
+          url: 'https://example.com/models/foo/resolve/main/README.md',
+          filename: 'README.md',
+          extension: '.md',
+          size: null,
+        },
+      ],
+    }
+    const reqs = formValuesToTaskCreateRequests({
+      tab: 'autoparser',
+      pageUrl: parseResult.pageUrl,
+      parseResult: nested,
+      selectedLinks: [0, 1],
+      saveDir: '/d',
+      split: 5,
+    })
+    expect(reqs[0]).toMatchObject({
+      saveDir: '/d/scripts/nested',
+      filename: 'run.sh',
+    })
+    expect(reqs[1]).toMatchObject({
+      saveDir: '/d',
+      filename: 'README.md',
+    })
+
+    const [windows] = formValuesToTaskCreateRequests({
+      tab: 'autoparser',
+      pageUrl: parseResult.pageUrl,
+      parseResult: nested,
+      selectedLinks: [0],
+      saveDir: 'C:\\d',
+      split: 5,
+    })
+    expect(windows.saveDir).toBe('C:\\d\\scripts\\nested')
+  })
+
+  it('creates requests for explicitly selected skipped files', () => {
+    const [req] = formValuesToTaskCreateRequests({
+      tab: 'autoparser',
+      pageUrl: parseResult.pageUrl,
+      parseResult: {
+        ...parseResult,
+        skippedLinks: [
+          {
+            index: 2,
+            url: 'https://example.com/models/foo/resolve/main/notes.txt',
+            filename: 'notes.txt',
+            extension: '.txt',
+            size: null,
+          },
+        ],
+      },
+      selectedLinks: [2],
+      saveDir: '/d',
+      split: 5,
+    })
+    expect(req).toMatchObject({
+      type: 'http',
+      uris: ['https://example.com/models/foo/resolve/main/notes.txt'],
+      saveDir: '/d',
+      filename: 'notes.txt',
+    })
+  })
+
   it('does NOT auto-inject the page URL as a Referer (same as links tab)', () => {
     const [req] = formValuesToTaskCreateRequests({
       tab: 'autoparser',

@@ -153,6 +153,62 @@ describe('SettingsManager', () => {
     })
   })
 
+  it('resets a legacy autoparser whitelist that misses current defaults', async () => {
+    mockReadFile.mockResolvedValue(
+      JSON.stringify({
+        version: CURRENT_SETTINGS_VERSION,
+        engine: { rpcSecret: 'kept' },
+        app: {
+          defaultSaveDir: '/tmp/downloads',
+          autoparser: {
+            fileExtensionWhitelist: ['.mp4', '.json', '.jinfer'],
+          },
+        },
+      })
+    )
+    await manager.load()
+    const defaults = DEFAULT_APP_SETTINGS.autoparser.fileExtensionWhitelist
+    expect(manager.getApp().autoparser.fileExtensionWhitelist).toEqual(defaults)
+    const saved = JSON.parse(mockWriteFileAtomic.mock.lastCall![1] as string)
+    expect(saved.app.autoparser.fileExtensionWhitelist).toEqual(defaults)
+  })
+
+  it('keeps a customized autoparser whitelist that covers every default', async () => {
+    const customized = [
+      ...DEFAULT_APP_SETTINGS.autoparser.fileExtensionWhitelist,
+      '.custom',
+    ]
+    mockReadFile.mockResolvedValue(
+      JSON.stringify({
+        version: CURRENT_SETTINGS_VERSION,
+        engine: { rpcSecret: 'kept' },
+        app: {
+          defaultSaveDir: '/tmp/downloads',
+          autoparser: { fileExtensionWhitelist: customized },
+        },
+      })
+    )
+    await manager.load()
+    expect(manager.getApp().autoparser.fileExtensionWhitelist).toEqual(
+      customized
+    )
+  })
+
+  it('keeps an explicitly emptied autoparser whitelist', async () => {
+    mockReadFile.mockResolvedValue(
+      JSON.stringify({
+        version: CURRENT_SETTINGS_VERSION,
+        engine: { rpcSecret: 'kept' },
+        app: {
+          defaultSaveDir: '/tmp/downloads',
+          autoparser: { fileExtensionWhitelist: [] },
+        },
+      })
+    )
+    await manager.load()
+    expect(manager.getApp().autoparser.fileExtensionWhitelist).toEqual([])
+  })
+
   it('keeps Dock progress opt-in and persists changes without requiring a restart', async () => {
     expect(manager.getApp().showDownloadProgress).toBe(false)
     for (const showDownloadProgress of [true, false]) {

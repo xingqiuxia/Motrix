@@ -60,7 +60,8 @@
     "reset": "Скинути",
     "retry": "Спробувати ще раз",
     "save": "Зберегти",
-    "showPassword": "Показати пароль"
+    "showPassword": "Показати пароль",
+    "add": "Додати"
   },
   "directoryPicker": {
     "back": "Назад",
@@ -873,6 +874,12 @@
         "retryDialogTitle": "Повторити завантаження",
         "retryDialogDescription": "Змініть параметри запиту для {{name}}, щоб почати нове завантаження. Невдале завдання та його частковий файл буде збережено.",
         "retryDialogProgress": "Завантаження {{current}} з {{total}}",
+        "retryAlreadyDownloadedTitle": "Завантаження вже завершено",
+        "retryAlreadyDownloadedDescription": "«{{name}}» уже завантажено до {{path}}. Пропустіть завдання або видаліть невдале завдання. Завантажений файл залишиться.",
+        "retryDuplicateTaskTitle": "Файл або завдання вже існує",
+        "retryDuplicateTaskDescription": "У {{path}} вже існує файл або завдання завантаження «{{name}}». Пропустіть завдання або видаліть помилкове завдання. Наявний файл і завдання залишаться.",
+        "retryAlreadyDownloadedSkip": "Пропустити завдання",
+        "retryAlreadyDownloadedDelete": "Видалити помилкове завдання",
         "downloadToDevice": "Download to this device",
         "revealInFileStation": "Show in File Station",
         "nasFileUnavailable": "File access could not be authorized. Check the account and folder permissions.",
@@ -2954,6 +2961,12 @@
       },
       "toast": "Відновлено перерваних завдань: {{count}}. Натисніть, щоб переглянути."
     },
+    "retry": {
+
+      "alreadyDownloaded": "«{{name}}» уже завантажено. Завдання видалено; файл залишився за шляхом {{path}}."
+
+    },
+
     "remove": {
       "deleteFilesLabel": "Видалити завантажені файли",
       "description": "Завдання «{{name}}» буде прибрано зі списку завантажень.",

@@ -2,9 +2,14 @@ import { mkdir, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { TaskActivityService, type TaskActivityStore } from '@core/activity'
 import { createTaskInspectorActivityQuery } from '@core/inspector-activity'
+import { INCOMPLETE_SUFFIX } from '@shared/constants/incomplete'
 import { ErrorCode } from '@shared/errors'
 import { Queries } from '@shared/protocol/queries'
-import { makeDefaultBtExtension, TaskType } from '@shared/types/task'
+import {
+  makeDefaultBtExtension,
+  TaskStatus,
+  TaskType,
+} from '@shared/types/task'
 import { generalSettingsSnapshot } from '@test-utils/general-settings'
 import { makeDownloadTask } from '@test-utils/task'
 import { manageTempDirs } from '@test-utils/temp-dir'
@@ -330,6 +335,7 @@ describe('buildCoreQueryHandlers', () => {
       const movedPath = path.join(root, 'moved.txt')
 
       const taskManager = {
+        getAll: vi.fn(() => []),
         getById: vi.fn((id: string) => {
           if (id === 'output') {
             return makeDownloadTask({ id, finalPath, diskPath: movedPath })
@@ -352,11 +358,17 @@ describe('buildCoreQueryHandlers', () => {
         handlers[Queries.CheckTaskFileExists]?.({ taskId })
 
       await writeFile(finalPath, 'hello')
-      await expect(check('output')).resolves.toEqual({ exists: true })
+      await expect(check('output')).resolves.toEqual({
+        exists: true,
+        size: 5,
+      })
       await rename(finalPath, movedPath)
       await expect(check('output')).resolves.toEqual({ exists: false })
       await rename(movedPath, finalPath)
-      await expect(check('output')).resolves.toEqual({ exists: true })
+      await expect(check('output')).resolves.toEqual({
+        exists: true,
+        size: 5,
+      })
       await expect(check('directory')).resolves.toEqual({ exists: true })
       for (const taskId of ['invalid', 'unknown']) {
         await expect(check(taskId)).resolves.toEqual({
@@ -365,6 +377,49 @@ describe('buildCoreQueryHandlers', () => {
         })
       }
       await expect(check('')).rejects.toThrow()
+    })
+
+    it('reports another active task that owns the destination staging path', async () => {
+      const root = await tempDirs.create()
+      const finalPath = path.join(root, 'model.safetensors')
+      const failedTask = makeDownloadTask({
+        id: 'failed',
+        status: TaskStatus.Error,
+        finalPath,
+        diskPath: `${finalPath}${INCOMPLETE_SUFFIX}`,
+      })
+      const activeTask = makeDownloadTask({
+        id: 'active',
+        status: TaskStatus.Queued,
+        finalPath,
+        diskPath: `${finalPath}${INCOMPLETE_SUFFIX}`,
+      })
+      let tasks = [failedTask, activeTask]
+      const taskManager = {
+        getAll: vi.fn(() => tasks),
+        getById: vi.fn((id: string) => tasks.find((task) => task.id === id)),
+      }
+      const handlers = buildCoreQueryHandlers({
+        taskManager,
+      } as unknown as CoreQueryContext)
+      const check = (taskId: string) =>
+        handlers[Queries.CheckTaskFileExists]?.({ taskId })
+
+      await expect(check('failed')).resolves.toEqual({
+        exists: false,
+        activeOwnerTaskId: 'active',
+      })
+
+      tasks = [
+        failedTask,
+        makeDownloadTask({
+          id: 'active',
+          status: TaskStatus.Error,
+          finalPath,
+          diskPath: `${finalPath}${INCOMPLETE_SUFFIX}`,
+        }),
+      ]
+      await expect(check('failed')).resolves.toEqual({ exists: false })
     })
   })
 

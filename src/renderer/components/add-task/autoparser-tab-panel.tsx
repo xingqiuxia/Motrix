@@ -29,7 +29,9 @@ interface PageLinkRow extends Omit<PageLinkResource, 'size'> {
 function toRows(links: readonly PageLinkResource[]): PageLinkRow[] {
   return links.map((link) => ({
     ...link,
-    path: link.filename,
+    // Show the in-repository folder (`scripts/run.sh`) so duplicate basenames
+    // in different subdirectories stay distinguishable.
+    path: link.relativePath ?? link.filename,
     // AutoParser deliberately skips HEAD probes, so size may be unknown.
     size: link.size ?? 0,
   }))
@@ -107,7 +109,9 @@ export function AutoparserTabPanel() {
     [setValue]
   )
 
-  const rows = parseResult ? toRows(parseResult.links) : []
+  const rows = parseResult
+    ? toRows([...parseResult.links, ...(parseResult.skippedLinks ?? [])])
+    : []
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">

@@ -167,6 +167,21 @@ function hasPersistedRpcSecret(settings: Record<string, unknown>): boolean {
   )
 }
 
+/** Profiles saved by an older build carry a whitelist seeded from that
+ *  build's default list, so newly shipped default extensions stay missing.
+ *  Reset any non-empty whitelist that does not cover the current code
+ *  defaults back to the defaults (persisted by the caller). A deliberately
+ *  emptied whitelist is kept as-is. */
+function resetStaleAutoparserWhitelist(settings: AppSettings): boolean {
+  const defaults = DEFAULT_APP_SETTINGS.autoparser.fileExtensionWhitelist
+  const current = settings.app.autoparser.fileExtensionWhitelist
+  if (current.length === 0) return false
+  const present = new Set(current.map((extension) => extension.toLowerCase()))
+  if (defaults.every((extension) => present.has(extension))) return false
+  settings.app.autoparser.fileExtensionWhitelist = [...defaults]
+  return true
+}
+
 export interface SettingsManagerOptions {
   defaultSaveDir?: string
   isLegacyDefaultSaveDir?: (value: string) => boolean
@@ -260,7 +275,8 @@ export class SettingsManager {
     const seeded = this.seedSentinels(seedMissingRpcSecret)
     const versionStale =
       !parsed.version || parsed.version !== CURRENT_SETTINGS_VERSION
-    if (seeded || seedMissingSpeedLimit || versionStale) {
+    const whitelistStale = resetStaleAutoparserWhitelist(this.settings)
+    if (seeded || seedMissingSpeedLimit || versionStale || whitelistStale) {
       await this.save()
     }
   }

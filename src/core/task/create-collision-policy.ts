@@ -1,7 +1,11 @@
 import { stat, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import { INCOMPLETE_SUFFIX } from '@shared/constants/incomplete'
-import type { DownloadTask, TaskStatus } from '@shared/types/task'
+import {
+  type DownloadTask,
+  type TaskStatus,
+  TaskType,
+} from '@shared/types/task'
 
 /**
  * Create-collision policy for HTTP task adds: skip instead of
@@ -33,6 +37,38 @@ const TERMINAL_STATUSES: ReadonlySet<TaskStatus> = new Set<TaskStatus>([
 
 export function isTerminalTaskStatus(status: TaskStatus): boolean {
   return TERMINAL_STATUSES.has(status)
+}
+
+/**
+ * Compare destination paths regardless of separator style or Windows casing.
+ * Adopted engine rows may keep forward-slash paths while newly created tasks
+ * use platform separators for the same slot.
+ */
+export function normalizeTaskDestinationPath(value: string): string {
+  if (process.platform !== 'win32') return path.posix.normalize(value)
+  return path.win32.normalize(value).toLowerCase()
+}
+
+/**
+ * An active (non-terminal) HTTP/FTP task with the same source URL and target
+ * folder is a duplicate even when its final name was auto-suffixed or its
+ * staging path was recorded by an adopted engine row.
+ */
+export function findActiveDuplicateHttpTask(
+  tasks: readonly DownloadTask[],
+  input: { saveDir: string; uris: readonly string[]; excludeTaskId?: string }
+): DownloadTask | undefined {
+  const incoming = new Set(input.uris.map((uri) => uri.trim()).filter(Boolean))
+  if (incoming.size === 0) return undefined
+  const saveDir = normalizeTaskDestinationPath(input.saveDir)
+  return tasks.find((task) => {
+    if (task.id === input.excludeTaskId) return false
+    if (isTerminalTaskStatus(task.status)) return false
+    if (task.type !== TaskType.Http && task.type !== TaskType.Ftp) return false
+    if (normalizeTaskDestinationPath(task.saveDir) !== saveDir) return false
+    const uriLists = [task.uris, ...task.instances.map((inst) => inst.uris)]
+    return uriLists.some((uris) => uris.some((uri) => incoming.has(uri.trim())))
+  })
 }
 
 export interface TaskCreateSkippedInfo {
@@ -104,8 +140,12 @@ export class FsCreateCollisionGuard implements CreateCollisionGuard {
     // tasks reserve the staging path even before aria2 opens it, so the
     // owner check must run BEFORE the on-disk check to catch duplicates
     // against the waiting queue.
+    const normalizedStagingPath = normalizeTaskDestinationPath(stagingPath)
     const owner = tasks.find(
-      (t) => t.diskPath === stagingPath && !isTerminalTaskStatus(t.status)
+      (t) =>
+        Boolean(t.diskPath) &&
+        normalizeTaskDestinationPath(t.diskPath) === normalizedStagingPath &&
+        !isTerminalTaskStatus(t.status)
     )
     if (owner) {
       return {

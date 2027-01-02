@@ -103,7 +103,8 @@
     "reset": "Сбросить",
     "retry": "Повторить",
     "showPassword": "Показать пароль",
-    "hidePassword": "Скрыть пароль"
+    "hidePassword": "Скрыть пароль",
+    "add": "Добавить"
   },
   "quit": {
     "confirm": {
@@ -879,6 +880,12 @@
         "retryDialogTitle": "Повторить загрузку",
         "retryDialogDescription": "Измените параметры запроса для {{name}}, чтобы начать новую загрузку. Неудачная задача и её частичный файл будут сохранены.",
         "retryDialogProgress": "Загрузка {{current}} из {{total}}",
+        "retryAlreadyDownloadedTitle": "Загрузка уже завершена",
+        "retryAlreadyDownloadedDescription": "«{{name}}» уже загружен в {{path}}. Пропустите задачу или удалите незавершённую задачу. Загруженный файл останется на диске.",
+        "retryDuplicateTaskTitle": "Файл или задача уже существует",
+        "retryDuplicateTaskDescription": "В {{path}} уже существует файл или задача загрузки «{{name}}». Пропустите задачу или удалите ошибочную задачу. Существующий файл и задача останутся.",
+        "retryAlreadyDownloadedSkip": "Пропустить задачу",
+        "retryAlreadyDownloadedDelete": "Удалить ошибочную задачу",
         "downloadToDevice": "Download to this device",
         "revealInFileStation": "Show in File Station",
         "nasFileUnavailable": "File access could not be authorized. Check the account and folder permissions.",
@@ -1147,6 +1154,12 @@
       "fileSelected_many": "Выбрано {{count}} файлов",
       "selectAll": "Выбрать всё"
     },
+    "retry": {
+
+      "alreadyDownloaded": "«{{name}}» уже загружен. Задача удалена; файл остаётся по пути {{path}}."
+
+    },
+
     "remove": {
       "title": "Удалить задачу из списка?",
       "description": "Задача «{{name}}» будет удалена из списка загрузок.",

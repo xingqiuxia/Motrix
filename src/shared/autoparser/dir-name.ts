@@ -111,6 +111,27 @@ function dirNameFromHash(url: string): string {
   return sanitizeDirName(safeDecode(raw), { capitalizeFirst: true })
 }
 
+/** Navigation markers on repository hosts (HuggingFace-style URLs expose a
+ *  file listing as `/<owner>/<repo>/<viewer>/<ref>`, e.g. `/tree/main`). The
+ *  marker and the branch segment after it are page chrome, not repo identity. */
+const VIEWER_SEGMENTS = new Set(['tree', 'blob', 'resolve', 'raw', 'view'])
+
+function stripViewerRefPairs(segments: readonly string[]): string[] {
+  const out: string[] = []
+  for (let index = 0; index < segments.length; index += 1) {
+    const segment = segments[index] as string
+    if (
+      VIEWER_SEGMENTS.has(segment.toLowerCase()) &&
+      index + 1 < segments.length
+    ) {
+      index += 1
+      continue
+    }
+    out.push(segment)
+  }
+  return out
+}
+
 function dirNameFromPath(url: string): string {
   let pathname = ''
   try {
@@ -132,7 +153,7 @@ function dirNameFromPath(url: string): string {
     .filter(Boolean)
   if (segments.length === 0) return ''
 
-  const tail = [...segments]
+  const tail = stripViewerRefPairs(segments)
   // Drop trailing noise first (e.g. `/models/u/m/files` → `/models/u/m`).
   while (tail.length > 0) {
     const last = tail[tail.length - 1] as string

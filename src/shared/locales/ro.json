@@ -60,7 +60,8 @@
     "reset": "Resetează",
     "retry": "Încearcă din nou",
     "save": "Salvează",
-    "showPassword": "Arată parola"
+    "showPassword": "Arată parola",
+    "add": "Adaugă"
   },
   "directoryPicker": {
     "back": "Înapoi",
@@ -870,6 +871,12 @@
         "retryDialogTitle": "Reîncearcă descărcarea",
         "retryDialogDescription": "Editează parametrii cererii pentru {{name}} pentru a începe o descărcare nouă. Sarcina eșuată și fișierul parțial vor fi păstrate.",
         "retryDialogProgress": "Descărcarea {{current}} din {{total}}",
+        "retryAlreadyDownloadedTitle": "Descărcarea este deja finalizată",
+        "retryAlreadyDownloadedDescription": "„{{name}}” a fost deja descărcat în {{path}}. Omiteți această sarcină sau ștergeți sarcina eșuată. Fișierul descărcat este păstrat.",
+        "retryDuplicateTaskTitle": "Fișierul sau sarcina există deja",
+        "retryDuplicateTaskDescription": "În {{path}} există deja un fișier sau o sarcină de descărcare numită „{{name}}”. Omiteți această sarcină sau ștergeți sarcina eșuată. Fișierul și sarcina existente sunt păstrate.",
+        "retryAlreadyDownloadedSkip": "Omitere sarcină",
+        "retryAlreadyDownloadedDelete": "Șterge sarcina eșuată",
         "downloadToDevice": "Download to this device",
         "revealInFileStation": "Show in File Station",
         "nasFileUnavailable": "File access could not be authorized. Check the account and folder permissions.",
@@ -2935,6 +2942,12 @@
       },
       "toast": "Sarcini întrerupte recuperate: {{count}}. Apasă pentru a le vedea."
     },
+    "retry": {
+
+      "alreadyDownloaded": "„{{name}}” a fost deja descărcat. Sarcina a fost eliminată; fișierul rămâne la {{path}}."
+
+    },
+
     "remove": {
       "deleteFilesLabel": "Șterge fișierele descărcate",
       "description": "Sarcina „{{name}}” va fi eliminată din lista de descărcări.",

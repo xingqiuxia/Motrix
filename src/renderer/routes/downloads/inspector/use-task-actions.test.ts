@@ -39,6 +39,7 @@ import { transport } from '@renderer/lib/transport'
 import { Commands } from '@shared/protocol/commands'
 import { Queries } from '@shared/protocol/queries'
 import { useRedownloadOverwriteStore } from './redownload-overwrite-store'
+import { useRetryAlreadyDownloadedStore } from './retry-already-downloaded-store'
 import { useRetryParametersStore } from './retry-parameters-store'
 import { useTaskActions } from './use-task-actions'
 
@@ -110,12 +111,26 @@ describe('useTaskActions', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     useRetryParametersStore.getState().close()
+    useRetryAlreadyDownloadedStore.setState({
+      open: false,
+      targets: [],
+      busy: false,
+    })
     vi.mocked(taskWritesAvailable).mockReturnValue(true)
     useOperatorSession.setState({
       state: 'authenticated',
       status: { authed: true, mode: 'cookie', canLogout: true },
       epoch: useOperatorSession.getState().epoch + 1,
     })
+    // Retry's already-downloaded pre-check: default to "no confirmed file"
+    // so existing cases keep exercising the normal retry flow.
+    vi.mocked(transport.invoke).mockImplementation((channel: string) => {
+      if (channel === Queries.CheckTaskFileExists)
+        return Promise.resolve({ exists: false })
+      return Promise.resolve({ ok: true })
+    })
+    // Keep the pre-check from polluting "exactly once" assertions.
+    vi.mocked(transport.invoke).mockClear()
   })
   afterEach(() => vi.unstubAllGlobals())
 
@@ -232,10 +247,20 @@ describe('useTaskActions', () => {
       const { result } = renderHook(() => useTaskActions([task]))
       expect(result.current.retryCount).toBe(1)
       await result.current.onRetry({ alt })
-      expect(transport.invoke).toHaveBeenCalledExactlyOnceWith(
-        Commands.RetryTasks,
-        [task.id]
-      )
+      if (alt) {
+        expect(transport.invoke).toHaveBeenCalledExactlyOnceWith(
+          Commands.RetryTasks,
+          [task.id]
+        )
+      } else {
+        expect(transport.invoke).toHaveBeenCalledWith(
+          Queries.CheckTaskFileExists,
+          { taskId: task.id }
+        )
+        expect(transport.invoke).toHaveBeenCalledWith(Commands.RetryTasks, [
+          task.id,
+        ])
+      }
       expect(openAddTaskDialog).not.toHaveBeenCalled()
     }
   )
@@ -285,11 +310,184 @@ describe('useTaskActions', () => {
     const { result } = renderHook(() => useTaskActions([task]))
     await result.current.onRetry()
     expect(useRetryParametersStore.getState().targets).toEqual([task])
-    expect(transport.invoke).toHaveBeenCalledExactlyOnceWith(
-      Queries.GetTaskHttpRetryAvailability,
-      [task.id]
-    )
     expect(task).toEqual(before)
+  })
+
+  it('offers skip or delete for an unfinished rename whose target file exists', async () => {
+    const task = makeTask({
+      id: 'finalize-conflict',
+      status: TaskStatus.Error,
+      transitionPhase: TransitionPhase.Renaming,
+    })
+    vi.mocked(transport.invoke).mockImplementation((channel: string) => {
+      if (channel === Queries.CheckTaskFileExists)
+        return Promise.resolve({ exists: true, size: 559911352 })
+      return Promise.resolve({ ok: true })
+    })
+    const { result } = renderHook(() => useTaskActions([task]))
+    await result.current.onRetry()
+    expect(useRetryAlreadyDownloadedStore.getState().open).toBe(true)
+    expect(useRetryAlreadyDownloadedStore.getState().targets).toEqual([
+      { task, reason: 'downloaded' },
+    ])
+    expect(transport.invoke).not.toHaveBeenCalledWith(
+      Commands.RetryTasks,
+      expect.anything()
+    )
+  })
+
+  it('offers skip or delete when the final file already exists with content', async () => {
+    const task = makeTask({ status: TaskStatus.Error })
+    vi.mocked(transport.invoke).mockImplementation((channel: string) => {
+      if (channel === Queries.CheckTaskFileExists)
+        return Promise.resolve({ exists: true, size: 1024 })
+      return Promise.resolve({ ok: true })
+    })
+    const { result } = renderHook(() => useTaskActions([task]))
+    await result.current.onRetry()
+    expect(useRetryParametersStore.getState().targets).toEqual([])
+    expect(useRetryAlreadyDownloadedStore.getState().open).toBe(true)
+    expect(useRetryAlreadyDownloadedStore.getState().targets).toEqual([
+      { task, reason: 'downloaded' },
+    ])
+    expect(transport.invoke).not.toHaveBeenCalledWith(
+      Commands.RemoveTask,
+      expect.anything()
+    )
+    expect(transport.invoke).not.toHaveBeenCalledWith(
+      Commands.RetryTasks,
+      expect.anything()
+    )
+    expect(transport.invoke).not.toHaveBeenCalledWith(
+      Queries.GetTaskHttpRetryAvailability,
+      expect.anything()
+    )
+    expect(toastAddMock).not.toHaveBeenCalled()
+  })
+
+  it('skips an already-downloaded retry without touching the task', async () => {
+    const task = makeTask({ status: TaskStatus.Error })
+    vi.mocked(transport.invoke).mockImplementation((channel: string) => {
+      if (channel === Queries.CheckTaskFileExists)
+        return Promise.resolve({ exists: true, size: 1024 })
+      return Promise.resolve({ ok: true })
+    })
+    const { result } = renderHook(() => useTaskActions([task]))
+    await result.current.onRetry()
+    result.current.skipRetryAlreadyDownloaded()
+    expect(useRetryAlreadyDownloadedStore.getState().open).toBe(false)
+    expect(useRetryAlreadyDownloadedStore.getState().targets).toEqual([])
+    expect(transport.invoke).not.toHaveBeenCalledWith(
+      Commands.RemoveTask,
+      expect.anything()
+    )
+    expect(transport.invoke).not.toHaveBeenCalledWith(
+      Commands.RetryTasks,
+      expect.anything()
+    )
+  })
+
+  it('deletes the failed task record but keeps the downloaded file', async () => {
+    const task = makeTask({ status: TaskStatus.Error })
+    vi.mocked(transport.invoke).mockImplementation((channel: string) => {
+      if (channel === Queries.CheckTaskFileExists)
+        return Promise.resolve({ exists: true, size: 1024 })
+      return Promise.resolve({ ok: true })
+    })
+    const { result } = renderHook(() => useTaskActions([task]))
+    await result.current.onRetry()
+    await result.current.deleteRetryAlreadyDownloaded()
+    expect(transport.invoke).toHaveBeenCalledWith(Commands.RemoveTask, {
+      taskId: task.id,
+      deleteWithFiles: false,
+    })
+    expect(useRetryAlreadyDownloadedStore.getState().open).toBe(false)
+    expect(useRetryAlreadyDownloadedStore.getState().targets).toEqual([])
+  })
+
+  it('retries the remaining selection while offering the dialog for already-downloaded tasks', async () => {
+    const stale = makeTask({ id: 'stale', status: TaskStatus.Error })
+    const bt = makeRetryableErrorTask({ id: 'bt' })
+    vi.mocked(transport.invoke).mockImplementation(
+      (channel: string, payload: unknown) => {
+        if (channel === Queries.CheckTaskFileExists) {
+          const taskId = (payload as { taskId: string }).taskId
+          return Promise.resolve(
+            taskId === 'stale'
+              ? { exists: true, size: 1024 }
+              : { exists: false }
+          )
+        }
+        return Promise.resolve({ ok: true })
+      }
+    )
+    const { result } = renderHook(() => useTaskActions([stale, bt]))
+    await result.current.onRetry()
+    expect(useRetryAlreadyDownloadedStore.getState().targets).toEqual([
+      { task: stale, reason: 'downloaded' },
+    ])
+    expect(transport.invoke).toHaveBeenCalledWith(Commands.RetryTasks, ['bt'])
+  })
+
+  it('offers skip or delete when another active task owns the destination', async () => {
+    const task = makeTask({ status: TaskStatus.Error })
+    vi.mocked(transport.invoke).mockImplementation((channel: string) => {
+      if (channel === Queries.CheckTaskFileExists)
+        return Promise.resolve({
+          exists: false,
+          activeOwnerTaskId: 'active-owner',
+        })
+      return Promise.resolve({ ok: true })
+    })
+    const { result } = renderHook(() => useTaskActions([task]))
+    await result.current.onRetry()
+    expect(useRetryParametersStore.getState().targets).toEqual([])
+    expect(transport.invoke).not.toHaveBeenCalledWith(
+      Queries.GetTaskHttpRetryAvailability,
+      expect.anything()
+    )
+    expect(useRetryAlreadyDownloadedStore.getState().open).toBe(true)
+    expect(useRetryAlreadyDownloadedStore.getState().targets).toEqual([
+      { task, reason: 'duplicate' },
+    ])
+  })
+
+  it('deletes the failed task without touching the active destination owner', async () => {
+    const task = makeTask({ status: TaskStatus.Error })
+    vi.mocked(transport.invoke).mockImplementation((channel: string) => {
+      if (channel === Queries.CheckTaskFileExists)
+        return Promise.resolve({
+          exists: false,
+          activeOwnerTaskId: 'active-owner',
+        })
+      return Promise.resolve({ ok: true })
+    })
+    const { result } = renderHook(() => useTaskActions([task]))
+    await result.current.onRetry()
+    await result.current.deleteRetryAlreadyDownloaded()
+    expect(transport.invoke).toHaveBeenCalledWith(Commands.RemoveTask, {
+      taskId: task.id,
+      deleteWithFiles: false,
+    })
+    expect(useRetryAlreadyDownloadedStore.getState().open).toBe(false)
+  })
+
+  it('opens the parameter form when the final file exists but is empty', async () => {
+    const task = makeTask({ status: TaskStatus.Error })
+    vi.mocked(transport.invoke).mockImplementation((channel: string) => {
+      if (channel === Queries.CheckTaskFileExists)
+        return Promise.resolve({ exists: true, size: 0 })
+      if (channel === Queries.GetTaskHttpRetryAvailability)
+        return Promise.resolve([])
+      return Promise.resolve({ ok: true })
+    })
+    const { result } = renderHook(() => useTaskActions([task]))
+    await result.current.onRetry()
+    expect(useRetryParametersStore.getState().targets).toEqual([task])
+    expect(transport.invoke).not.toHaveBeenCalledWith(Commands.RemoveTask, {
+      taskId: task.id,
+      deleteWithFiles: false,
+    })
   })
 
   it.each([false, true])(
@@ -319,9 +517,18 @@ describe('useTaskActions', () => {
         expect(transport.invoke).not.toHaveBeenCalled()
       } else {
         expect(useRetryParametersStore.getState().targets).toEqual([])
-        expect(transport.invoke).toHaveBeenCalledExactlyOnceWith(
-          Commands.RetryTasks,
-          [task.id]
+        expect(transport.invoke).toHaveBeenCalledWith(
+          Queries.CheckTaskFileExists,
+          {
+            taskId: task.id,
+          }
+        )
+        expect(transport.invoke).toHaveBeenCalledWith(Commands.RetryTasks, [
+          task.id,
+        ])
+        expect(transport.invoke).not.toHaveBeenCalledWith(
+          Queries.GetTaskHttpRetryAvailability,
+          expect.anything()
         )
       }
     }
@@ -357,14 +564,20 @@ describe('useTaskActions', () => {
         },
       ],
     })
-    vi.mocked(transport.invoke).mockResolvedValueOnce({
-      succeeded: [],
-      failed: [
-        {
-          taskId: 'retry',
-          reason: 'panel.downloads.action.retryProxyUnavailable',
-        },
-      ],
+    vi.mocked(transport.invoke).mockImplementation((channel: string) => {
+      if (channel === Queries.CheckTaskFileExists)
+        return Promise.resolve({ exists: false })
+      if (channel === Commands.RetryTasks)
+        return Promise.resolve({
+          succeeded: [],
+          failed: [
+            {
+              taskId: 'retry',
+              reason: 'panel.downloads.action.retryProxyUnavailable',
+            },
+          ],
+        })
+      return Promise.resolve({ ok: true })
     })
     const { result } = renderHook(() => useTaskActions([task]))
     await result.current.onRetry()
@@ -396,19 +609,38 @@ describe('useTaskActions', () => {
         },
       ],
     })
-    vi.mocked(transport.invoke).mockResolvedValueOnce([])
+    vi.mocked(transport.invoke).mockImplementation((channel: string) => {
+      if (channel === Queries.CheckTaskFileExists)
+        return Promise.resolve({ exists: false })
+      if (channel === Queries.GetTaskHttpRetryAvailability)
+        return Promise.resolve([])
+      return Promise.resolve({ ok: true })
+    })
     const { result } = renderHook(() => useTaskActions([task]))
     await result.current.onRetry()
-    expect(transport.invoke).toHaveBeenCalledExactlyOnceWith(
+    expect(transport.invoke).toHaveBeenCalledWith(Queries.CheckTaskFileExists, {
+      taskId: task.id,
+    })
+    expect(transport.invoke).toHaveBeenCalledWith(
       Queries.GetTaskHttpRetryAvailability,
       [task.id]
+    )
+    expect(transport.invoke).not.toHaveBeenCalledWith(
+      Commands.RetryTasks,
+      expect.anything()
     )
     expect(useRetryParametersStore.getState().targets).toEqual([task])
   })
 
   it('uses native continuation when the engine retains the original authenticated request', async () => {
     const task = makeTask({ id: 'retained', status: TaskStatus.Error })
-    vi.mocked(transport.invoke).mockResolvedValueOnce([task.id])
+    vi.mocked(transport.invoke).mockImplementation((channel: string) => {
+      if (channel === Queries.CheckTaskFileExists)
+        return Promise.resolve({ exists: false })
+      if (channel === Queries.GetTaskHttpRetryAvailability)
+        return Promise.resolve([task.id])
+      return Promise.resolve({ ok: true })
+    })
     const { result } = renderHook(() => useTaskActions([task]))
     await result.current.onRetry()
     expect(transport.invoke).toHaveBeenCalledWith(Commands.RetryTasks, [
@@ -419,14 +651,22 @@ describe('useTaskActions', () => {
 
   it('does not turn a failed capability query into a new download or an automatic retry', async () => {
     const task = makeTask({ status: TaskStatus.Error })
-    vi.mocked(transport.invoke).mockRejectedValueOnce(
-      new Error('engine reconnecting')
-    )
+    vi.mocked(transport.invoke).mockImplementation((channel: string) => {
+      if (channel === Queries.CheckTaskFileExists)
+        return Promise.resolve({ exists: false })
+      if (channel === Queries.GetTaskHttpRetryAvailability)
+        return Promise.reject(new Error('engine reconnecting'))
+      return Promise.resolve({ ok: true })
+    })
     const { result } = renderHook(() => useTaskActions([task]))
     await result.current.onRetry()
-    expect(transport.invoke).toHaveBeenCalledExactlyOnceWith(
+    expect(transport.invoke).toHaveBeenCalledWith(
       Queries.GetTaskHttpRetryAvailability,
       [task.id]
+    )
+    expect(transport.invoke).not.toHaveBeenCalledWith(
+      Commands.RetryTasks,
+      expect.anything()
     )
     expect(useRetryParametersStore.getState().targets).toEqual([])
     expect(toastAddMock).toHaveBeenCalledWith(
@@ -444,12 +684,15 @@ describe('useTaskActions', () => {
     async ({ available, loginBeforeResponse }) => {
       const task = makeTask({ status: TaskStatus.Error })
       let resolve!: (ids: string[]) => void
-      vi.mocked(transport.invoke).mockImplementationOnce(
-        () =>
-          new Promise<string[]>((done) => {
+      vi.mocked(transport.invoke).mockImplementation((channel: string) => {
+        if (channel === Queries.CheckTaskFileExists)
+          return Promise.resolve({ exists: false })
+        if (channel === Queries.GetTaskHttpRetryAvailability)
+          return new Promise<string[]>((done) => {
             resolve = done
           })
-      )
+        return Promise.resolve({ ok: true })
+      })
       vi.stubGlobal(
         'fetch',
         vi.fn().mockImplementation(
@@ -465,6 +708,12 @@ describe('useTaskActions', () => {
       )
       const { result, unmount } = renderHook(() => useTaskActions([task]))
       const retry = result.current.onRetry()
+      await vi.waitFor(() =>
+        expect(transport.invoke).toHaveBeenCalledWith(
+          Queries.GetTaskHttpRetryAvailability,
+          [task.id]
+        )
+      )
       await operatorLogout()
       unmount()
       vi.mocked(taskWritesAvailable).mockReturnValue(false)
@@ -476,9 +725,13 @@ describe('useTaskActions', () => {
       resolve(available)
       await retry
       expect(useRetryParametersStore.getState().targets).toEqual([])
-      expect(transport.invoke).toHaveBeenCalledExactlyOnceWith(
+      expect(transport.invoke).toHaveBeenCalledWith(
         Queries.GetTaskHttpRetryAvailability,
         [task.id]
+      )
+      expect(transport.invoke).not.toHaveBeenCalledWith(
+        Commands.RetryTasks,
+        expect.anything()
       )
       expect(openAddTaskDialog).not.toHaveBeenCalled()
       expect(toastAddMock).not.toHaveBeenCalled()
@@ -491,19 +744,30 @@ describe('useTaskActions', () => {
   it('rechecks write readiness before opening a form after the capability query', async () => {
     const task = makeTask({ status: TaskStatus.Error })
     let resolve!: (ids: string[]) => void
-    vi.mocked(transport.invoke).mockImplementationOnce(
-      () =>
-        new Promise<string[]>((done) => {
+    vi.mocked(transport.invoke).mockImplementation((channel: string) => {
+      if (channel === Queries.CheckTaskFileExists)
+        return Promise.resolve({ exists: false })
+      if (channel === Queries.GetTaskHttpRetryAvailability)
+        return new Promise<string[]>((done) => {
           resolve = done
         })
-    )
+      return Promise.resolve({ ok: true })
+    })
     const { result } = renderHook(() => useTaskActions([task]))
     const retry = result.current.onRetry()
+    await vi.waitFor(() => expect(resolve).toBeDefined())
     vi.mocked(taskWritesAvailable).mockReturnValue(false)
     resolve([])
     await retry
     expect(useRetryParametersStore.getState().targets).toEqual([])
-    expect(transport.invoke).toHaveBeenCalledTimes(1)
+    expect(transport.invoke).toHaveBeenCalledWith(
+      Queries.GetTaskHttpRetryAvailability,
+      [task.id]
+    )
+    expect(transport.invoke).not.toHaveBeenCalledWith(
+      Commands.RetryTasks,
+      expect.anything()
+    )
   })
 
   it('onRetry() dispatches nothing for a Mux-kind Error task', async () => {

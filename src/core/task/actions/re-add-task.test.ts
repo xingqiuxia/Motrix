@@ -115,7 +115,10 @@ function makeDeps(task: DownloadTask | undefined) {
         // Mirror FileCleanupServiceImpl's HTTP contract: remove the partial
         // and any stale .aria2 sidecar.
         await fs.promises.rm(diskPath, { recursive: true, force: true })
-        await fs.promises.rm(`${diskPath}.aria2`, { recursive: true, force: true })
+        await fs.promises.rm(`${diskPath}.aria2`, {
+          recursive: true,
+          force: true,
+        })
       }),
     },
     eventBus: { emit: vi.fn() } as unknown as EventBus,
@@ -135,6 +138,134 @@ function makeDeps(task: DownloadTask | undefined) {
   }
   return { ...base, ...directTaskUpdatePublication(base) }
 }
+
+describe('reAddTask: final file already downloaded', () => {
+  async function writeFinalFile(
+    task: DownloadTask,
+    contents: string | null
+  ): Promise<void> {
+    if (contents === null) {
+      await fs.promises.rm(task.finalPath, { force: true })
+      return
+    }
+    await fs.promises.mkdir(path.dirname(task.finalPath), { recursive: true })
+    await fs.promises.writeFile(task.finalPath, contents)
+  }
+
+  it('notifies and removes only the record when a non-empty final file exists', async () => {
+    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'readd-'))
+    const task = makeDownloadTask({
+      id: 'http-1',
+      engineTaskId: 'old-gid',
+      name: 'ubuntu.iso',
+      kind: TaskKind.Direct,
+      type: TaskType.Http,
+      status: TaskStatus.Error,
+      saveDir: dir,
+      finalPath: path.join(dir, 'ubuntu.iso'),
+      finalName: 'ubuntu.iso',
+      diskPath: path.join(dir, 'ubuntu.iso.motrix'),
+    })
+    await writeFinalFile(task, 'downloaded bytes')
+    const deps = makeDeps(task)
+    const removeRecordOnly = vi.fn(async () => {})
+    await reAddTask(task.id, { ...deps, removeRecordOnly })
+    expect(deps.eventBus.emit).toHaveBeenCalledWith(Events.ToastShow, {
+      key: 'task.retry.alreadyDownloaded',
+      params: { name: 'ubuntu.iso', path: task.finalPath },
+    })
+    expect(removeRecordOnly).toHaveBeenCalledWith(task.id)
+    expect(deps.adapter.createDownload).not.toHaveBeenCalled()
+    expect(deps.adapter.forceRemoveTask).not.toHaveBeenCalled()
+    await fs.promises.rm(dir, { recursive: true, force: true })
+  })
+
+  it('retries normally when the final file is missing', async () => {
+    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'readd-'))
+    const task = makeDownloadTask({
+      id: 'http-2',
+      engineTaskId: 'old-gid',
+      name: 'ubuntu.iso',
+      kind: TaskKind.Direct,
+      type: TaskType.Http,
+      status: TaskStatus.Error,
+      saveDir: dir,
+      finalPath: path.join(dir, 'ubuntu.iso'),
+      finalName: 'ubuntu.iso',
+      diskPath: path.join(dir, 'ubuntu.iso.motrix'),
+    })
+    const deps = makeDeps(task)
+    const removeRecordOnly = vi.fn(async () => {})
+    await expect(
+      reAddTask(task.id, { ...deps, removeRecordOnly })
+    ).rejects.toThrow()
+    expect(removeRecordOnly).not.toHaveBeenCalled()
+    await fs.promises.rm(dir, { recursive: true, force: true })
+  })
+
+  it('deletes a zero-byte final file, then retries normally', async () => {
+    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'readd-'))
+    const task = makeDownloadTask({
+      id: 'http-3',
+      engineTaskId: 'old-gid',
+      name: 'ubuntu.iso',
+      kind: TaskKind.Direct,
+      type: TaskType.Http,
+      status: TaskStatus.Error,
+      saveDir: dir,
+      finalPath: path.join(dir, 'ubuntu.iso'),
+      finalName: 'ubuntu.iso',
+      diskPath: path.join(dir, 'ubuntu.iso.motrix'),
+    })
+    await writeFinalFile(task, '')
+    const deps = makeDeps(task)
+    const removeRecordOnly = vi.fn(async () => {})
+    await expect(
+      reAddTask(task.id, { ...deps, removeRecordOnly })
+    ).rejects.toThrow()
+    expect(removeRecordOnly).not.toHaveBeenCalled()
+    expect(fs.existsSync(task.finalPath)).toBe(false)
+    await fs.promises.rm(dir, { recursive: true, force: true })
+  })
+
+  it('does not delete a zero-byte final file when authorization is revoked', async () => {
+    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'readd-'))
+    const task = makeBtTask({
+      status: TaskStatus.Error,
+      finalPath: path.join(dir, 'sample'),
+      finalName: 'sample',
+      diskPath: path.join(dir, 'sample.motrix'),
+    })
+    await writeFinalFile(task, '')
+    const deps = makeDeps(task)
+    await expect(
+      reAddTask(task.id, {
+        ...deps,
+        authorizeTaskWrite: async () => {
+          throw new Error('revoked')
+        },
+      })
+    ).rejects.toThrow('revoked')
+    expect(fs.existsSync(task.finalPath)).toBe(true)
+    await fs.promises.rm(dir, { recursive: true, force: true })
+  })
+
+  it('removes a zero-byte BT final file before re-adding', async () => {
+    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'readd-'))
+    const task = makeBtTask({
+      status: TaskStatus.Error,
+      finalPath: path.join(dir, 'sample'),
+      finalName: 'sample',
+      diskPath: path.join(dir, 'sample.motrix'),
+    })
+    await writeFinalFile(task, '')
+    const deps = makeDeps(task)
+    await reAddTask(task.id, deps)
+    expect(deps.adapter.addTorrent).toHaveBeenCalled()
+    expect(fs.existsSync(task.finalPath)).toBe(false)
+    await fs.promises.rm(dir, { recursive: true, force: true })
+  })
+})
 
 describe('reAddTask (BT path)', () => {
   it('checks host authorization before retry or reseeding touches the engine', async () => {

@@ -1,3 +1,4 @@
+import { joinParentDir } from '@shared/autoparser/dir-name'
 import { analyzeDownloadInput } from '@shared/lib/download-source-input'
 import {
   isValidHttpHeaderName,
@@ -437,6 +438,17 @@ export function formValuesToTaskCreateRequests(
   )
 }
 
+/** Mirror a link's in-repository folder (`scripts/nested`) under the chosen
+ *  save directory so subdirectory files keep their relative layout on disk. */
+function autoparserLinkSaveDir(saveDir: string, relativePath?: string): string {
+  if (!relativePath) return saveDir
+  const slash = relativePath.lastIndexOf('/')
+  if (slash <= 0) return saveDir
+  const sep = saveDir.includes('\\') ? '\\' : '/'
+  const nested = relativePath.slice(0, slash).split('/').join(sep)
+  return joinParentDir(saveDir, nested)
+}
+
 /**
  * One http task per checked AutoParser link. Headers are forwarded exactly as
  * the user entered them (mirroring the links tab): the page URL is never
@@ -448,7 +460,14 @@ export function formValuesToTaskCreateRequests(
 function autoparserValuesToTaskCreateRequests(
   v: Extract<AddTaskFormValues, { tab: 'autoparser' }>
 ): TaskCreateRequest[] {
-  const byIndex = new Map(v.parseResult.links.map((l) => [l.index, l]))
+  // Whitelist-skipped files are listed after the matches; include them so a
+  // user who ticks one still gets a download request for it.
+  const byIndex = new Map(
+    [...v.parseResult.links, ...(v.parseResult.skippedLinks ?? [])].map((l) => [
+      l.index,
+      l,
+    ])
+  )
   const headers = [
     ...compactHeader('User-Agent', v.userAgent),
     ...compactHeader('Referer', v.referer),
@@ -462,7 +481,7 @@ function autoparserValuesToTaskCreateRequests(
     requests.push({
       type: 'http',
       uris: [link.url],
-      saveDir: v.saveDir,
+      saveDir: autoparserLinkSaveDir(v.saveDir, link.relativePath),
       filename: link.filename,
       connections: v.split,
       headers,

@@ -60,7 +60,8 @@
     "reset": "รีเซ็ต",
     "retry": "ลองอีกครั้ง",
     "save": "บันทึก",
-    "showPassword": "แสดงรหัสผ่าน"
+    "showPassword": "แสดงรหัสผ่าน",
+    "add": "เพิ่ม"
   },
   "directoryPicker": {
     "back": "ย้อนกลับ",
@@ -864,6 +865,12 @@
         "retryDialogTitle": "ลองดาวน์โหลดอีกครั้ง",
         "retryDialogDescription": "แก้ไขพารามิเตอร์คำขอสำหรับ {{name}} เพื่อเริ่มการดาวน์โหลดใหม่ งานที่ล้มเหลวและไฟล์ที่ดาวน์โหลดบางส่วนจะยังคงอยู่",
         "retryDialogProgress": "การดาวน์โหลด {{current}} จาก {{total}}",
+        "retryAlreadyDownloadedTitle": "ดาวน์โหลดเสร็จสมบูรณ์แล้ว",
+        "retryAlreadyDownloadedDescription": "“{{name}}” ถูกดาวน์โหลดไปยัง {{path}} แล้ว คุณสามารถข้ามงานนี้หรือลบงานที่ล้มเหลวได้ ไฟล์ที่ดาวน์โหลดจะยังคงอยู่",
+        "retryDuplicateTaskTitle": "มีไฟล์หรืองานอยู่แล้ว",
+        "retryDuplicateTaskDescription": "มีไฟล์หรืองานดาวน์โหลดชื่อ “{{name}}” อยู่ที่ {{path}} แล้ว คุณสามารถข้ามงานนี้หรือลบงานที่ล้มเหลวได้ ไฟล์และงานที่มีอยู่จะยังคงอยู่",
+        "retryAlreadyDownloadedSkip": "ข้ามงาน",
+        "retryAlreadyDownloadedDelete": "ลบงานที่ล้มเหลว",
         "downloadToDevice": "Download to this device",
         "revealInFileStation": "Show in File Station",
         "nasFileUnavailable": "File access could not be authorized. Check the account and folder permissions.",
@@ -2897,6 +2904,12 @@
       },
       "toast": "กู้คืนงานที่ถูกขัดจังหวะ {{count}} งานแล้ว คลิกเพื่อตรวจสอบ"
     },
+    "retry": {
+
+      "alreadyDownloaded": "“{{name}}” ดาวน์โหลดเสร็จแล้ว งานถูกลบออกไป แต่ไฟล์ยังคงอยู่ที่ {{path}}"
+
+    },
+
     "remove": {
       "deleteFilesLabel": "ลบไฟล์ที่ดาวน์โหลด",
       "description": "“{{name}}” จะถูกนำออกจากรายการดาวน์โหลด",

@@ -60,7 +60,8 @@
     "reset": "Réinitialiser",
     "retry": "Réessayer",
     "save": "Enregistrer",
-    "showPassword": "Afficher le mot de passe"
+    "showPassword": "Afficher le mot de passe",
+    "add": "Ajouter"
   },
   "directoryPicker": {
     "back": "Retour",
@@ -870,6 +871,12 @@
         "retryDialogTitle": "Réessayer le téléchargement",
         "retryDialogDescription": "Modifiez les paramètres de la requête pour {{name}} afin de lancer un nouveau téléchargement. La tâche en échec et son fichier partiel seront conservés.",
         "retryDialogProgress": "Téléchargement {{current}} sur {{total}}",
+        "retryAlreadyDownloadedTitle": "Téléchargement déjà terminé",
+        "retryAlreadyDownloadedDescription": "« {{name}} » a déjà été téléchargé dans {{path}}. Ignorez cette tâche ou supprimez la tâche en échec. Le fichier téléchargé est conservé.",
+        "retryDuplicateTaskTitle": "Fichier ou tâche déjà existant",
+        "retryDuplicateTaskDescription": "Un fichier ou une tâche de téléchargement nommé « {{name}} » existe déjà dans {{path}}. Ignorez cette tâche ou supprimez la tâche en échec. Le fichier et la tâche existants sont conservés.",
+        "retryAlreadyDownloadedSkip": "Ignorer la tâche",
+        "retryAlreadyDownloadedDelete": "Supprimer la tâche en échec",
         "downloadToDevice": "Download to this device",
         "revealInFileStation": "Show in File Station",
         "nasFileUnavailable": "File access could not be authorized. Check the account and folder permissions.",
@@ -2935,6 +2942,12 @@
       },
       "toast": "Tâches interrompues récupérées : {{count}}. Cliquez pour les consulter."
     },
+    "retry": {
+
+      "alreadyDownloaded": "« {{name}} » a déjà été téléchargé. La tâche a été supprimée ; le fichier reste à {{path}}."
+
+    },
+
     "remove": {
       "deleteFilesLabel": "Supprimer les fichiers téléchargés",
       "description": "« {{name}} » sera retiré de la liste des téléchargements.",

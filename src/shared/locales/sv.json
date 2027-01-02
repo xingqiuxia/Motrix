@@ -103,7 +103,8 @@
     "reset": "Återställ",
     "retry": "Försök igen",
     "showPassword": "Visa lösenord",
-    "hidePassword": "Dölj lösenord"
+    "hidePassword": "Dölj lösenord",
+    "add": "Lägg till"
   },
   "quit": {
     "confirm": {
@@ -859,6 +860,12 @@
         "retryDialogTitle": "Försök hämta igen",
         "retryDialogDescription": "Ändra parametrarna för begäran för att starta en ny hämtning av {{name}}. Den misslyckade uppgiften och den delvis hämtade filen behålls.",
         "retryDialogProgress": "Hämta {{current}} av {{total}}",
+        "retryAlreadyDownloadedTitle": "Nedladdningen är redan klar",
+        "retryAlreadyDownloadedDescription": "“{{name}}” har redan laddats ned till {{path}}. Hoppa över uppgiften eller ta bort den misslyckade uppgiften. Den nedladdade filen behålls.",
+        "retryDuplicateTaskTitle": "Filen eller uppgiften finns redan",
+        "retryDuplicateTaskDescription": "Det finns redan en fil eller nedladdningsuppgift med namnet “{{name}}” i {{path}}. Hoppa över uppgiften eller ta bort den misslyckade uppgiften. Den befintliga filen och uppgiften behålls.",
+        "retryAlreadyDownloadedSkip": "Hoppa över uppgift",
+        "retryAlreadyDownloadedDelete": "Ta bort misslyckad uppgift",
         "downloadToDevice": "Hämta till den här enheten",
         "revealInFileStation": "Visa i File Station",
         "nasFileUnavailable": "Åtkomst till filen kunde inte godkännas. Kontrollera kontots och mappens behörigheter.",
@@ -1123,6 +1130,12 @@
       "fileSelected_other": "{{count}} filer valda",
       "selectAll": "Markera alla"
     },
+    "retry": {
+
+      "alreadyDownloaded": "“{{name}}” har redan laddats ned. Uppgiften togs bort; filen finns kvar på {{path}}."
+
+    },
+
     "remove": {
       "title": "Ta bort uppgiften?",
       "description": "”{{name}}” tas bort från hämtningslistan.",

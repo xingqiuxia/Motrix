@@ -103,7 +103,8 @@
     "reset": "Đặt lại",
     "retry": "Thử lại",
     "showPassword": "Hiện mật khẩu",
-    "hidePassword": "Ẩn mật khẩu"
+    "hidePassword": "Ẩn mật khẩu",
+    "add": "Thêm"
   },
   "quit": {
     "confirm": {
@@ -849,6 +850,12 @@
         "retryDialogTitle": "Thử tải xuống lại",
         "retryDialogDescription": "Chỉnh sửa tham số yêu cầu cho {{name}} để bắt đầu lượt tải xuống mới. Tác vụ thất bại và tệp tải xuống một phần sẽ được giữ lại.",
         "retryDialogProgress": "Lượt tải {{current}} trên {{total}}",
+        "retryAlreadyDownloadedTitle": "Đã tải xuống xong",
+        "retryAlreadyDownloadedDescription": "“{{name}}” đã được tải xuống tại {{path}}. Bỏ qua tác vụ này hoặc xóa tác vụ lỗi. Tệp đã tải xuống vẫn được giữ lại.",
+        "retryDuplicateTaskTitle": "Tệp hoặc tác vụ đã tồn tại",
+        "retryDuplicateTaskDescription": "Đã tồn tại tệp hoặc tác vụ tải xuống có tên “{{name}}” tại {{path}}. Bỏ qua tác vụ này hoặc xóa tác vụ lỗi. Tệp và tác vụ hiện có được giữ lại.",
+        "retryAlreadyDownloadedSkip": "Bỏ qua tác vụ",
+        "retryAlreadyDownloadedDelete": "Xóa tác vụ lỗi",
         "downloadToDevice": "Download to this device",
         "revealInFileStation": "Show in File Station",
         "nasFileUnavailable": "File access could not be authorized. Check the account and folder permissions.",
@@ -1111,6 +1118,12 @@
       "fileSelected_other": "Đã chọn {{count}} tệp",
       "selectAll": "Chọn tất cả"
     },
+    "retry": {
+
+      "alreadyDownloaded": "“{{name}}” đã được tải xuống. Tác vụ đã bị xóa; tệp vẫn ở {{path}}."
+
+    },
+
     "remove": {
       "title": "Xóa tác vụ khỏi danh sách?",
       "description": "“{{name}}” sẽ bị xóa khỏi danh sách tải xuống.",

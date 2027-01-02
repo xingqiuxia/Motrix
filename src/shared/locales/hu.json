@@ -103,7 +103,8 @@
     "reset": "Visszaállítás",
     "retry": "Újrapróbálás",
     "showPassword": "Jelszó megjelenítése",
-    "hidePassword": "Jelszó elrejtése"
+    "hidePassword": "Jelszó elrejtése",
+    "add": "Hozzáadás"
   },
   "quit": {
     "confirm": {
@@ -859,6 +860,12 @@
         "retryDialogTitle": "Letöltés újrapróbálása",
         "retryDialogDescription": "Új letöltés indításához módosítsa a(z) {{name}} kérési paramétereit. A sikertelen feladat és a részleges fájl megmarad.",
         "retryDialogProgress": "{{current}}. letöltés, összesen {{total}}",
+        "retryAlreadyDownloadedTitle": "A letöltés már befejeződött",
+        "retryAlreadyDownloadedDescription": "A(z) „{{name}}” már le van töltve ide: {{path}}. Kihagyhatja a feladatot, vagy törölheti a sikertelen feladatot. A letöltött fájl megmarad.",
+        "retryDuplicateTaskTitle": "A fájl vagy feladat már létezik",
+        "retryDuplicateTaskDescription": "A(z) {{path}} helyen már létezik „{{name}}” nevű fájl vagy letöltési feladat. Kihagyhatja a feladatot, vagy törölheti a sikertelen feladatot. A meglévő fájl és feladat megmarad.",
+        "retryAlreadyDownloadedSkip": "Feladat kihagyása",
+        "retryAlreadyDownloadedDelete": "Sikertelen feladat törlése",
         "downloadToDevice": "Download to this device",
         "revealInFileStation": "Show in File Station",
         "nasFileUnavailable": "File access could not be authorized. Check the account and folder permissions.",
@@ -1123,6 +1130,12 @@
       "fileSelected_other": "{{count}} fájl kiválasztva",
       "selectAll": "Összes kijelölése"
     },
+    "retry": {
+
+      "alreadyDownloaded": "A(z) „{{name}}” már letöltésre került. A feladat törölve lett; a fájl a {{path}} helyen marad."
+
+    },
+
     "remove": {
       "title": "Eltávolítod a feladatot?",
       "description": "A(z) „{{name}}” eltávolításra kerül a letöltési listáról.",

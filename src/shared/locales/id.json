@@ -103,7 +103,8 @@
     "reset": "Atur ulang",
     "retry": "Coba lagi",
     "showPassword": "Tampilkan kata sandi",
-    "hidePassword": "Sembunyikan kata sandi"
+    "hidePassword": "Sembunyikan kata sandi",
+    "add": "Tambah"
   },
   "quit": {
     "confirm": {
@@ -849,6 +850,12 @@
         "retryDialogTitle": "Coba unduh lagi",
         "retryDialogDescription": "Edit parameter permintaan untuk {{name}} guna memulai unduhan baru. Tugas yang gagal dan file parsialnya akan disimpan.",
         "retryDialogProgress": "Unduhan {{current}} dari {{total}}",
+        "retryAlreadyDownloadedTitle": "Unduhan sudah selesai",
+        "retryAlreadyDownloadedDescription": "“{{name}}” sudah diunduh ke {{path}}. Lewati tugas ini atau hapus tugas yang gagal. Berkas yang diunduh tetap dipertahankan.",
+        "retryDuplicateTaskTitle": "Berkas atau tugas sudah ada",
+        "retryDuplicateTaskDescription": "Berkas atau tugas unduhan bernama “{{name}}” sudah ada di {{path}}. Lewati tugas ini atau hapus tugas yang gagal. Berkas dan tugas yang ada tetap dipertahankan.",
+        "retryAlreadyDownloadedSkip": "Lewati tugas",
+        "retryAlreadyDownloadedDelete": "Hapus tugas yang gagal",
         "downloadToDevice": "Download to this device",
         "revealInFileStation": "Show in File Station",
         "nasFileUnavailable": "File access could not be authorized. Check the account and folder permissions.",
@@ -1111,6 +1118,12 @@
       "fileSelected_other": "{{count}} berkas dipilih",
       "selectAll": "Pilih semua"
     },
+    "retry": {
+
+      "alreadyDownloaded": "“{{name}}” sudah diunduh. Tugas telah dihapus; berkas tetap berada di {{path}}."
+
+    },
+
     "remove": {
       "title": "Hapus tugas dari daftar?",
       "description": "“{{name}}” akan dihapus dari daftar unduhan.",

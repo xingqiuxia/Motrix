@@ -103,7 +103,8 @@
     "reset": "Zurücksetzen",
     "retry": "Erneut versuchen",
     "showPassword": "Passwort anzeigen",
-    "hidePassword": "Passwort ausblenden"
+    "hidePassword": "Passwort ausblenden",
+    "add": "Hinzufügen"
   },
   "quit": {
     "confirm": {
@@ -859,6 +860,12 @@
         "retryDialogTitle": "Download erneut versuchen",
         "retryDialogDescription": "Bearbeite die Anfrageparameter für {{name}}, um einen neuen Download zu starten. Der fehlgeschlagene Auftrag und seine Teildatei bleiben erhalten.",
         "retryDialogProgress": "Download {{current}} von {{total}}",
+        "retryAlreadyDownloadedTitle": "Download bereits abgeschlossen",
+        "retryAlreadyDownloadedDescription": "„{{name}}“ wurde bereits nach {{path}} heruntergeladen. Überspringen Sie die Aufgabe oder löschen Sie die fehlgeschlagene Aufgabe. Die heruntergeladene Datei bleibt erhalten.",
+        "retryDuplicateTaskTitle": "Datei oder Aufgabe bereits vorhanden",
+        "retryDuplicateTaskDescription": "Unter {{path}} existiert bereits eine Datei oder Download-Aufgabe mit dem Namen „{{name}}“. Überspringen Sie die Aufgabe oder löschen Sie die fehlgeschlagene Aufgabe. Die vorhandene Datei und Aufgabe bleiben erhalten.",
+        "retryAlreadyDownloadedSkip": "Aufgabe überspringen",
+        "retryAlreadyDownloadedDelete": "Fehlgeschlagene Aufgabe löschen",
         "downloadToDevice": "Download to this device",
         "revealInFileStation": "Show in File Station",
         "nasFileUnavailable": "File access could not be authorized. Check the account and folder permissions.",
@@ -1123,6 +1130,12 @@
       "fileSelected_other": "{{count}} Dateien ausgewählt",
       "selectAll": "Alle auswählen"
     },
+    "retry": {
+
+      "alreadyDownloaded": "„{{name}}“ wurde bereits heruntergeladen. Die Aufgabe wurde entfernt; die Datei bleibt unter {{path}}."
+
+    },
+
     "remove": {
       "title": "Aufgabe entfernen?",
       "description": "„{{name}}“ wird aus der Download-Liste entfernt.",

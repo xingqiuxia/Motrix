@@ -60,7 +60,8 @@
     "reset": "بازنشانی",
     "retry": "تلاش دوباره",
     "save": "ذخیره",
-    "showPassword": "نمایش گذرواژه"
+    "showPassword": "نمایش گذرواژه",
+    "add": "افزودن"
   },
   "directoryPicker": {
     "back": "بازگشت",
@@ -867,6 +868,12 @@
         "retryDialogTitle": "تلاش دوباره برای دانلود",
         "retryDialogDescription": "پارامترهای درخواست {{name}} را برای شروع دانلود جدید ویرایش کنید. کار ناموفق و فایل ناقص آن حفظ می‌شوند.",
         "retryDialogProgress": "دانلود {{current}} از {{total}}",
+        "retryAlreadyDownloadedTitle": "دانلود قبلاً کامل شده است",
+        "retryAlreadyDownloadedDescription": "«{{name}}» قبلاً در {{path}} دانلود شده است. این وظیفه را رد کنید یا وظیفه ناموفق را حذف کنید. فایل دانلودشده حفظ می‌شود.",
+        "retryDuplicateTaskTitle": "فایل یا وظیفه از قبل وجود دارد",
+        "retryDuplicateTaskDescription": "در {{path}} از قبل فایل یا وظیفه دانلودی با نام «{{name}}» وجود دارد. این وظیفه را رد کنید یا وظیفه ناموفق را حذف کنید. فایل و وظیفه موجود حفظ می‌شود.",
+        "retryAlreadyDownloadedSkip": "رد کردن وظیفه",
+        "retryAlreadyDownloadedDelete": "حذف وظیفه ناموفق",
         "downloadToDevice": "Download to this device",
         "revealInFileStation": "Show in File Station",
         "nasFileUnavailable": "File access could not be authorized. Check the account and folder permissions.",
@@ -2916,6 +2923,12 @@
       },
       "toast": "{{count}} کار قطع‌شده بازیابی شد. برای بررسی کلیک کنید."
     },
+    "retry": {
+
+      "alreadyDownloaded": "«{{name}}» قبلاً دانلود شده است. وظیفه حذف شد؛ فایل در {{path}} باقی می‌ماند."
+
+    },
+
     "remove": {
       "deleteFilesLabel": "حذف فایل‌های دانلودشده",
       "description": "«{{name}}» از فهرست دانلودها حذف می‌شود.",

@@ -103,7 +103,8 @@
     "reset": "Redefinir",
     "retry": "Tentar novamente",
     "showPassword": "Mostrar senha",
-    "hidePassword": "Ocultar senha"
+    "hidePassword": "Ocultar senha",
+    "add": "Adicionar"
   },
   "quit": {
     "confirm": {
@@ -869,6 +870,12 @@
         "retryDialogTitle": "Tentar baixar novamente",
         "retryDialogDescription": "Edite os parâmetros da solicitação de {{name}} para iniciar um novo download. A tarefa com falha e seu arquivo parcial serão mantidos.",
         "retryDialogProgress": "Download {{current}} de {{total}}",
+        "retryAlreadyDownloadedTitle": "Download já concluído",
+        "retryAlreadyDownloadedDescription": "“{{name}}” já foi baixado em {{path}}. Ignore esta tarefa ou exclua a tarefa com falha. O arquivo baixado é mantido.",
+        "retryDuplicateTaskTitle": "Arquivo ou tarefa já existe",
+        "retryDuplicateTaskDescription": "Já existe um arquivo ou uma tarefa de download chamado “{{name}}” em {{path}}. Ignore esta tarefa ou exclua a tarefa com falha. O arquivo e a tarefa existentes são mantidos.",
+        "retryAlreadyDownloadedSkip": "Ignorar tarefa",
+        "retryAlreadyDownloadedDelete": "Excluir tarefa com falha",
         "downloadToDevice": "Download to this device",
         "revealInFileStation": "Show in File Station",
         "nasFileUnavailable": "File access could not be authorized. Check the account and folder permissions.",
@@ -1135,6 +1142,12 @@
       "fileSelected_many": "{{count}} arquivos selecionados",
       "selectAll": "Selecionar tudo"
     },
+    "retry": {
+
+      "alreadyDownloaded": "“{{name}}” já foi baixado. A tarefa foi removida; o arquivo permanece em {{path}}."
+
+    },
+
     "remove": {
       "title": "Remover tarefa?",
       "description": "A tarefa “{{name}}” será removida da lista de downloads.",

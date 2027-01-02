@@ -27,7 +27,7 @@ import {
   TaskType,
   TransitionPhase,
 } from '@shared/types/task'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { OverviewTab } from './overview-tab'
@@ -247,7 +247,7 @@ describe('OverviewTab', () => {
       useRetryParametersStore.getState().close()
     })
 
-    it('shows retry for a BT error task with its sidecar and dispatches RetryTasks', () => {
+    it('shows retry for a BT error task with its sidecar and dispatches RetryTasks', async () => {
       renderOverviewTab({
         ...task,
         id: 'bt-error',
@@ -259,9 +259,11 @@ describe('OverviewTab', () => {
       })
       const retryButton = screen.getByRole('button', { name: 'Retry' })
       fireEvent.click(retryButton)
-      expect(transport.invoke).toHaveBeenCalledWith(Commands.RetryTasks, [
-        'bt-error',
-      ])
+      await waitFor(() =>
+        expect(transport.invoke).toHaveBeenCalledWith(Commands.RetryTasks, [
+          'bt-error',
+        ])
+      )
     })
 
     it('submits the publisher digest only with the quarantined task retry', async () => {
@@ -288,7 +290,7 @@ describe('OverviewTab', () => {
       })
     })
 
-    it('adds Retry to the timeout Alert for unresolved magnet metadata', () => {
+    it('adds Retry to the timeout Alert for unresolved magnet metadata', async () => {
       renderOverviewTab({
         ...task,
         id: 'magnet-timeout',
@@ -307,9 +309,11 @@ describe('OverviewTab', () => {
         )
       ).toBeInTheDocument()
       fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-      expect(transport.invoke).toHaveBeenCalledWith(Commands.RetryTasks, [
-        'magnet-timeout',
-      ])
+      await waitFor(() =>
+        expect(transport.invoke).toHaveBeenCalledWith(Commands.RetryTasks, [
+          'magnet-timeout',
+        ])
+      )
     })
   })
 })

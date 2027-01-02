@@ -1,5 +1,9 @@
 import { getLogger } from '@core/logger'
-import { extractPageLinksFromCandidates } from '@core/parser/page-link-parser'
+import {
+  crawlPageListings,
+  extractPageListingFromCandidates,
+  type PageListing,
+} from '@core/parser/page-link-parser'
 import type {
   ParsePageLinksRequest,
   ParsePageLinksResult,
@@ -27,6 +31,10 @@ export interface RenderedPageLinkParserOptions {
   /** Extension whitelist: only links whose path extension is in the set are
    *  surfaced. An empty/absent set yields no links (pure whitelist). */
   extensionFilter?: ReadonlySet<string>
+  /** How many subdirectory levels below the parsed page are followed. */
+  maxSubdirectoryDepth?: number
+  /** Cap on additional subdirectory listing pages rendered during expansion. */
+  maxSubdirectoryPages?: number
 }
 
 /**
@@ -43,6 +51,8 @@ export class RenderedPageLinkParser {
   private readonly pollMs: number
   private readonly preferredWaitMs: number
   private readonly extensionFilter?: RenderedPageLinkParserOptions['extensionFilter']
+  private readonly maxSubdirectoryDepth?: number
+  private readonly maxSubdirectoryPages?: number
 
   constructor(options: RenderedPageLinkParserOptions = {}) {
     this.loadTimeoutMs = options.loadTimeoutMs ?? DEFAULT_LOAD_TIMEOUT_MS
@@ -51,6 +61,8 @@ export class RenderedPageLinkParser {
     this.pollMs = options.pollMs ?? DEFAULT_POLL_MS
     this.preferredWaitMs = options.preferredWaitMs ?? DEFAULT_PREFERRED_WAIT_MS
     this.extensionFilter = options.extensionFilter
+    this.maxSubdirectoryDepth = options.maxSubdirectoryDepth
+    this.maxSubdirectoryPages = options.maxSubdirectoryPages
   }
 
   async parse(request: ParsePageLinksRequest): Promise<ParsePageLinksResult> {
@@ -65,7 +77,20 @@ export class RenderedPageLinkParser {
     win.webContents.session.on('will-download', denyDownload)
     try {
       await this.load(win, request.url)
-      return await this.extractWhenStable(win, request.url)
+      const first = await this.extractWhenStable(win, request.url)
+      if (first.directories.length === 0) return first.result
+      // Nested folders (e.g. HF `…/tree/main/scripts`) render their own
+      // listing pages; navigate the same hidden window through them so SPA
+      // listings expand exactly like the root page does.
+      return await crawlPageListings({
+        first,
+        maxDepth: this.maxSubdirectoryDepth,
+        maxPages: this.maxSubdirectoryPages,
+        parseListing: async (directoryUrl) => {
+          await this.load(win, directoryUrl)
+          return await this.extractWhenStable(win, directoryUrl)
+        },
+      })
     } finally {
       win.webContents.session.removeListener('will-download', denyDownload)
       win.destroy()
@@ -162,14 +187,14 @@ export class RenderedPageLinkParser {
   private async extractWhenStable(
     win: BrowserWindow,
     pageUrl: string
-  ): Promise<ParsePageLinksResult> {
+  ): Promise<PageListing> {
     const startedAt = Date.now()
     let lastCount = -1
-    let lastResult: ParsePageLinksResult | null = null
+    let lastListing: PageListing | null = null
 
     for (;;) {
       const snapshot = await this.snapshot(win)
-      lastResult = extractPageLinksFromCandidates({
+      lastListing = extractPageListingFromCandidates({
         pageUrl,
         finalUrl: snapshot.url,
         candidates: snapshot.candidates,
@@ -177,32 +202,34 @@ export class RenderedPageLinkParser {
         extensionFilter: this.extensionFilter,
       })
       const elapsed = Date.now() - startedAt
-      const countStable = lastResult.links.length === lastCount
+      // Subdirectory rows are progress too: a folder-only listing must not
+      // burn the preferred-wait window before it can be expanded.
+      const discovered =
+        lastListing.result.links.length + lastListing.directories.length
+      const countStable = discovered === lastCount
       const stable =
-        elapsed >= this.minSettleMs &&
-        lastResult.links.length > 0 &&
-        countStable
+        elapsed >= this.minSettleMs && discovered > 0 && countStable
       const waitingForPreferred =
         this.extensionFilter !== undefined &&
-        !this.hasPreferredLink(lastResult) &&
+        !this.hasPreferredLink(lastListing.result) &&
+        lastListing.directories.length === 0 &&
         elapsed < this.preferredWaitMs
-      if (stable && !waitingForPreferred) return lastResult
-      if (
-        countStable &&
-        lastResult.links.length === 0 &&
-        elapsed >= this.preferredWaitMs
-      ) {
-        return lastResult
+      if (stable && !waitingForPreferred) return lastListing
+      if (countStable && discovered === 0 && elapsed >= this.preferredWaitMs) {
+        return lastListing
       }
 
-      lastCount = lastResult.links.length
+      lastCount = discovered
       if (elapsed >= this.renderTimeoutMs) {
         return (
-          lastResult ?? {
-            pageUrl,
-            finalUrl: pageUrl,
-            title: null,
-            links: [],
+          lastListing ?? {
+            result: {
+              pageUrl,
+              finalUrl: pageUrl,
+              title: null,
+              links: [],
+            },
+            directories: [],
           }
         )
       }

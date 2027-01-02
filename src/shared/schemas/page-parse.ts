@@ -21,6 +21,9 @@ export const pageLinkResourceSchema = z.object({
   url: z.string(),
   /** Sanitized display/download filename. */
   filename: z.string().min(1),
+  /** Repository-relative path (`scripts/run.sh`) when the resource lives in a
+   *  subdirectory of a model repository; absent when it equals `filename`. */
+  relativePath: z.string().min(1).optional(),
   /** Extension with dot, e.g. `.mp4`; empty when none. */
   extension: z.string(),
   /** Unknown without a HEAD probe; AutoParser deliberately skips probing. */
@@ -35,5 +38,8 @@ export const parsePageLinksResultSchema = z.object({
   finalUrl: z.string(),
   title: z.string().nullable(),
   links: z.array(pageLinkResourceSchema),
+  /** File links the extension whitelist skipped. Listed after `links` in the
+   *  UI, unselected by default; indices continue after the last link. */
+  skippedLinks: z.array(pageLinkResourceSchema).optional(),
 })
 export type ParsePageLinksResult = z.infer<typeof parsePageLinksResultSchema>

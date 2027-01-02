@@ -60,7 +60,8 @@
     "reset": "Herstellen",
     "retry": "Opnieuw proberen",
     "save": "Opslaan",
-    "showPassword": "Wachtwoord tonen"
+    "showPassword": "Wachtwoord tonen",
+    "add": "Toevoegen"
   },
   "directoryPicker": {
     "back": "Terug",
@@ -867,6 +868,12 @@
         "retryDialogTitle": "Download opnieuw proberen",
         "retryDialogDescription": "Bewerk de aanvraagparameters voor {{name}} om een nieuwe download te starten. De mislukte taak en het gedeeltelijke bestand blijven behouden.",
         "retryDialogProgress": "Download {{current}} van {{total}}",
+        "retryAlreadyDownloadedTitle": "Download al voltooid",
+        "retryAlreadyDownloadedDescription": "“{{name}}” is al gedownload naar {{path}}. Sla deze taak over of verwijder de mislukte taak. Het gedownloade bestand blijft behouden.",
+        "retryDuplicateTaskTitle": "Bestand of taak bestaat al",
+        "retryDuplicateTaskDescription": "Er bestaat al een bestand of downloadtaak met de naam “{{name}}” in {{path}}. Sla deze taak over of verwijder de mislukte taak. Het bestaande bestand en de bestaande taak blijven behouden.",
+        "retryAlreadyDownloadedSkip": "Taak overslaan",
+        "retryAlreadyDownloadedDelete": "Mislukte taak verwijderen",
         "downloadToDevice": "Download to this device",
         "revealInFileStation": "Show in File Station",
         "nasFileUnavailable": "File access could not be authorized. Check the account and folder permissions.",
@@ -2916,6 +2923,12 @@
       },
       "toast": "Herstelde onderbroken taken: {{count}}. Klik om ze te bekijken."
     },
+    "retry": {
+
+      "alreadyDownloaded": "“{{name}}” is al gedownload. De taak is verwijderd; het bestand blijft staan op {{path}}."
+
+    },
+
     "remove": {
       "deleteFilesLabel": "Gedownloade bestanden verwijderen",
       "description": "‘{{name}}’ wordt uit de downloadlijst verwijderd.",

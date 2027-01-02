@@ -103,7 +103,8 @@
     "reset": "Sıfırla",
     "retry": "Yeniden dene",
     "showPassword": "Parolayı göster",
-    "hidePassword": "Parolayı gizle"
+    "hidePassword": "Parolayı gizle",
+    "add": "Ekle"
   },
   "quit": {
     "confirm": {
@@ -859,6 +860,12 @@
         "retryDialogTitle": "İndirmeyi yeniden dene",
         "retryDialogDescription": "Yeni bir indirme başlatmak için {{name}} isteğinin parametrelerini düzenleyin. Başarısız görev ve kısmi dosyası korunacaktır.",
         "retryDialogProgress": "{{total}} indirmeden {{current}}. indirme",
+        "retryAlreadyDownloadedTitle": "İndirme zaten tamamlandı",
+        "retryAlreadyDownloadedDescription": "“{{name}}” zaten {{path}} konumuna indirildi. Görevi atlayın veya başarısız görevi silin. İndirilen dosya korunur.",
+        "retryDuplicateTaskTitle": "Dosya veya görev zaten var",
+        "retryDuplicateTaskDescription": "{{path}} konumunda “{{name}}” adlı bir dosya veya indirme görevi zaten var. Görevi atlayın veya başarısız görevi silin. Mevcut dosya ve görev korunur.",
+        "retryAlreadyDownloadedSkip": "Görevi atla",
+        "retryAlreadyDownloadedDelete": "Başarısız görevi sil",
         "downloadToDevice": "Download to this device",
         "revealInFileStation": "Show in File Station",
         "nasFileUnavailable": "File access could not be authorized. Check the account and folder permissions.",
@@ -1123,6 +1130,12 @@
       "fileSelected_other": "{{count}} dosya seçildi",
       "selectAll": "Tümünü seç"
     },
+    "retry": {
+
+      "alreadyDownloaded": "“{{name}}” zaten indirildi. Görev kaldırıldı; dosya {{path}} konumunda kaldı."
+
+    },
+
     "remove": {
       "title": "Görev listeden kaldırılsın mı?",
       "description": "“{{name}}” indirme listesinden kaldırılacak.",

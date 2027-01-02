@@ -60,7 +60,8 @@
     "reset": "Επαναφορά",
     "retry": "Επανάληψη",
     "save": "Αποθήκευση",
-    "showPassword": "Εμφάνιση κωδικού πρόσβασης"
+    "showPassword": "Εμφάνιση κωδικού πρόσβασης",
+    "add": "Προσθήκη"
   },
   "directoryPicker": {
     "back": "Πίσω",
@@ -867,6 +868,12 @@
         "retryDialogTitle": "Επανάληψη λήψης",
         "retryDialogDescription": "Επεξεργαστείτε τις παραμέτρους αιτήματος για το {{name}} για να ξεκινήσετε νέα λήψη. Η αποτυχημένη εργασία και το μερικό αρχείο της θα διατηρηθούν.",
         "retryDialogProgress": "Λήψη {{current}} από {{total}}",
+        "retryAlreadyDownloadedTitle": "Η λήψη έχει ήδη ολοκληρωθεί",
+        "retryAlreadyDownloadedDescription": "Το «{{name}}» έχει ήδη ληφθεί στη διαδρομή {{path}}. Παραλείψτε την εργασία ή διαγράψτε την αποτυχημένη εργασία. Το αρχείο λήψης διατηρείται.",
+        "retryDuplicateTaskTitle": "Το αρχείο ή η εργασία υπάρχει ήδη",
+        "retryDuplicateTaskDescription": "Στη διαδρομή {{path}} υπάρχει ήδη αρχείο ή εργασία λήψης με όνομα «{{name}}». Παραλείψτε την εργασία ή διαγράψτε την αποτυχημένη εργασία. Το υπάρχον αρχείο και η εργασία διατηρούνται.",
+        "retryAlreadyDownloadedSkip": "Παράλειψη εργασίας",
+        "retryAlreadyDownloadedDelete": "Διαγραφή αποτυχημένης εργασίας",
         "downloadToDevice": "Download to this device",
         "revealInFileStation": "Show in File Station",
         "nasFileUnavailable": "File access could not be authorized. Check the account and folder permissions.",
@@ -2916,6 +2923,12 @@
       },
       "toast": "Διακοπείσες εργασίες που ανακτήθηκαν: {{count}}. Κάντε κλικ για έλεγχο."
     },
+    "retry": {
+
+      "alreadyDownloaded": "Το «{{name}}» έχει ήδη ληφθεί. Η εργασία αφαιρέθηκε; το αρχείο παραμένει στο {{path}}."
+
+    },
+
     "remove": {
       "deleteFilesLabel": "Διαγραφή ληφθέντων αρχείων",
       "description": "Η εργασία «{{name}}» θα αφαιρεθεί από τη λίστα λήψεων.",

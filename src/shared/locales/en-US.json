@@ -103,7 +103,8 @@
     "reset": "Reset",
     "retry": "Retry",
     "showPassword": "Show password",
-    "hidePassword": "Hide password"
+    "hidePassword": "Hide password",
+    "add": "Add"
   },
   "quit": {
     "confirm": {
@@ -859,6 +860,12 @@
         "retryDialogTitle": "Retry download",
         "retryDialogDescription": "Edit the request parameters for {{name}} to start a new download. The failed task and its partial file will be kept.",
         "retryDialogProgress": "Download {{current}} of {{total}}",
+        "retryAlreadyDownloadedTitle": "Download Already Complete",
+        "retryAlreadyDownloadedDescription": "“{{name}}” has already been downloaded to {{path}}. Skip this task, or delete the failed task record? The downloaded file is kept either way.",
+        "retryDuplicateTaskTitle": "File or Task Already Exists",
+        "retryDuplicateTaskDescription": "A file or download task named “{{name}}” already exists at {{path}}. Skip this task, or delete the failed task record? The existing file or task is kept.",
+        "retryAlreadyDownloadedSkip": "Skip Task",
+        "retryAlreadyDownloadedDelete": "Delete Failed Task",
         "downloadToDevice": "Download to this device",
         "revealInFileStation": "Show in File Station",
         "nasFileUnavailable": "File access could not be authorized. Check the account and folder permissions.",
@@ -1122,6 +1129,9 @@
       "fileSelected_one": "{{count}} file selected",
       "fileSelected_other": "{{count}} files selected",
       "selectAll": "Select all"
+    },
+    "retry": {
+      "alreadyDownloaded": "“{{name}}” was already downloaded. The task was removed; the file stays at {{path}}."
     },
     "remove": {
       "title": "Remove task?",

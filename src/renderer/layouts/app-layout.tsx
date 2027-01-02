@@ -32,6 +32,7 @@ import type { RouteHandle } from '@renderer/router-types'
 import { useDownloadsOpeningView } from '@renderer/routes/downloads/downloads-entry'
 import { RedownloadOverwriteDialogHost } from '@renderer/routes/downloads/inspector/redownload-overwrite-dialog-host'
 import { RemoveTasksDialogHost } from '@renderer/routes/downloads/inspector/remove-tasks-dialog-host'
+import { RetryAlreadyDownloadedDialogHost } from '@renderer/routes/downloads/inspector/retry-already-downloaded-dialog-host'
 import { RetryParametersDialogHost } from '@renderer/routes/downloads/inspector/retry-parameters-dialog-host'
 import { useDownloadsSelection } from '@renderer/routes/downloads/store'
 import { useDownloadsView } from '@renderer/routes/downloads/view-preferences'
@@ -161,6 +162,7 @@ export function AppLayout() {
           <MenuNavigationFocus />
           <RemoveTasksDialogHost />
           <RedownloadOverwriteDialogHost />
+          <RetryAlreadyDownloadedDialogHost />
           <RetryParametersDialogHost />
           <OperationDialogHost />
           <EngineDiagnosticsDialogHost />

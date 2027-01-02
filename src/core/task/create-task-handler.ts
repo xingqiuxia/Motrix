@@ -92,6 +92,12 @@ import {
   UnsafeTorrentPathError,
 } from './bt-storage-layout'
 import {
+  type CreateCollisionGuard,
+  findActiveDuplicateHttpTask,
+  TaskCreateSkippedError,
+  type TaskCreateSkippedInfo,
+} from './create-collision-policy'
+import {
   type CreateRequestReceipt,
   createRequestFingerprint,
   runCreateRequest,
@@ -108,11 +114,6 @@ import {
   type DirectResourceValidatorService,
   sanitizeRemoteFilename,
 } from './direct-resource-validator'
-import {
-  type CreateCollisionGuard,
-  TaskCreateSkippedError,
-  type TaskCreateSkippedInfo,
-} from './create-collision-policy'
 import type { FinalNamePicker } from './final-name-picker'
 import { findPathOverrun } from './path-length'
 import {
@@ -642,6 +643,19 @@ async function handleCreateTaskUnderAdmission(
       deps.createCollisionGuard &&
       deps.settingsManager.getApp().skipExistingFilesOnCreate
     ) {
+      const duplicate = findActiveDuplicateHttpTask(deps.taskManager.getAll(), {
+        saveDir: effectiveSaveDir,
+        uris: deriveUris(req),
+        excludeTaskId: taskId,
+      })
+      if (duplicate) {
+        throw new TaskCreateSkippedError({
+          reason: 'active-staging',
+          name,
+          path: duplicate.finalPath || path.join(effectiveSaveDir, name),
+          ownerTaskId: duplicate.id,
+        })
+      }
       const decision = await deps.createCollisionGuard.decide({
         saveDir: effectiveSaveDir,
         name,

@@ -32,6 +32,18 @@ describe('deriveAutoparserDirName', () => {
     ).toBe('owner_my-model')
   })
 
+  it('drops HuggingFace-style viewer/ref pairs from the path tail', () => {
+    expect(
+      deriveAutoparserDirName(
+        'https://hf-mirror.com/meta-models/Muse-Glimmer-1.5-30B-NVFP4/tree/main'
+      )
+    ).toBe('meta-models_Muse-Glimmer-1.5-30B-NVFP4')
+    // Any branch name after the viewer marker is page chrome, not identity.
+    expect(
+      deriveAutoparserDirName('https://huggingface.co/owner/my-model/tree/dev')
+    ).toBe('owner_my-model')
+  })
+
   it('falls back to the last meaningful segment when only one remains', () => {
     expect(
       deriveAutoparserDirName('https://example.com/downloads/KeePass-2.47')

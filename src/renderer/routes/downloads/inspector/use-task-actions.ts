@@ -19,7 +19,11 @@ import {
   moveTasksResultSchema,
 } from '@shared/schemas/move-tasks'
 import type { EngineTaskOptions } from '@shared/types/engine-task-options'
-import { type DownloadTask, TaskInstancePhase } from '@shared/types/task'
+import {
+  type DownloadTask,
+  TaskInstancePhase,
+  TaskStatus,
+} from '@shared/types/task'
 import type { BulkTaskCommandResult } from '@shared/types/task-actions'
 import {
   canAttemptRetry,
@@ -38,6 +42,10 @@ import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useRedownloadOverwriteStore } from './redownload-overwrite-store'
 import { useRemoveTasksStore } from './remove-tasks-store'
+import {
+  type RetryConflictTarget,
+  useRetryAlreadyDownloadedStore,
+} from './retry-already-downloaded-store'
 import { useRetryParametersStore } from './retry-parameters-store'
 import {
   beginTaskPauses,
@@ -177,6 +185,8 @@ export interface TaskActionsState {
   onStopSeeding: () => Promise<void>
   onReseed: (modifier?: { alt: boolean }) => Promise<void>
   onRetry: (modifier?: { alt: boolean; sha256?: string }) => Promise<void>
+  skipRetryAlreadyDownloaded: () => void
+  deleteRetryAlreadyDownloaded: () => Promise<void>
   onRedownload: (modifier?: { alt: boolean }) => Promise<void>
   closeRedownloadOverwriteDialog: () => void
   confirmRedownloadOverwrite: () => Promise<void>
@@ -404,6 +414,81 @@ export function useTaskActions(
     [selected, altReAddSingle, directReAdd]
   )
 
+  // A failed retry whose target file already exists with content was in fact
+  // downloaded successfully. These tasks are set aside so the user can decide
+  // between skipping them and deleting the stale failed record; they never
+  // enter the parameter form or a fresh engine retry.
+  const findAlreadyDownloaded = useCallback(
+    async (tasks: readonly DownloadTask[]): Promise<RetryConflictTarget[]> => {
+      const stale: RetryConflictTarget[] = []
+      for (const task of tasks) {
+        try {
+          const res = (await transport.invoke(Queries.CheckTaskFileExists, {
+            taskId: task.id,
+          })) as {
+            exists: boolean
+            size?: number
+            unavailable?: boolean
+            activeOwnerTaskId?: string
+          }
+          if (
+            res?.exists &&
+            res.size !== undefined &&
+            res.size > 0 &&
+            res.unavailable !== true
+          ) {
+            stale.push({ task, reason: 'downloaded' })
+            continue
+          }
+          if (res?.activeOwnerTaskId) {
+            stale.push({ task, reason: 'duplicate' })
+          }
+        } catch {
+          // Unconfirmed: keep the task and let the normal retry flow run.
+        }
+      }
+      return stale
+    },
+    []
+  )
+
+  const advanceRetryAlreadyDownloaded = useCallback(() => {
+    useRetryAlreadyDownloadedStore.setState((state) => {
+      const targets = state.targets.slice(1)
+      return { open: targets.length > 0, targets, busy: false }
+    })
+  }, [])
+
+  const skipRetryAlreadyDownloaded = useCallback(() => {
+    if (useRetryAlreadyDownloadedStore.getState().busy) return
+    advanceRetryAlreadyDownloaded()
+  }, [advanceRetryAlreadyDownloaded])
+
+  const deleteRetryAlreadyDownloaded = useCallback(async () => {
+    const state = useRetryAlreadyDownloadedStore.getState()
+    const target = state.targets[0]?.task
+    if (!target || state.busy || !readyToWrite()) return
+    useRetryAlreadyDownloadedStore.setState({ busy: true })
+    try {
+      await transport.invoke(Commands.RemoveTask, {
+        taskId: target.id,
+        deleteWithFiles: false,
+      })
+      invalidateTaskList()
+    } catch (error) {
+      toast.add({
+        title: t('panel.downloads.action.singleTaskFailed', {
+          name: target.name,
+          reason: errMsg(error),
+        }),
+        type: 'error',
+      })
+      useRetryAlreadyDownloadedStore.setState({ busy: false })
+      return
+    }
+    advanceRetryAlreadyDownloaded()
+  }, [advanceRetryAlreadyDownloaded, readyToWrite, t])
+
   const onRetry = useCallback(
     async (modifier?: { alt: boolean; sha256?: string }) => {
       if (!readyToWrite()) return
@@ -422,6 +507,28 @@ export function useTaskActions(
           reportPartial([{ ok: false, task, reason: errMsg(error) }])
         }
         return
+      }
+      // Alt-click edits parameters in a form instead of retrying directly, so
+      // it never asks about an existing target file.
+      const checkTargets = modifier?.alt
+        ? []
+        : targets.filter(
+            (task) => task.status === TaskStatus.Error && canOfferRetry(task)
+          )
+      const alreadyDownloaded = await findAlreadyDownloaded(checkTargets)
+      if (sessionEpoch !== useOperatorSession.getState().epoch) return
+      if (alreadyDownloaded.length > 0) {
+        if (!readyToWrite()) return
+        const staleIds = new Set(
+          alreadyDownloaded.map((entry) => entry.task.id)
+        )
+        targets = targets.filter((task) => !staleIds.has(task.id))
+        useRetryAlreadyDownloadedStore.setState({
+          open: true,
+          targets: alreadyDownloaded,
+          busy: false,
+        })
+        if (targets.length === 0) return
       }
       const candidates = modifier?.alt
         ? []
@@ -491,7 +598,14 @@ export function useTaskActions(
           (nativeRetryIds.has(task.id) && canRetryWithParameters(task))
       )
     },
-    [selected, altReAddSingle, dispatchSubset, readyToWrite, reportPartial]
+    [
+      selected,
+      altReAddSingle,
+      dispatchSubset,
+      readyToWrite,
+      reportPartial,
+      findAlreadyDownloaded,
+    ]
   )
 
   const checkFileExists = useCallback(
@@ -676,6 +790,8 @@ export function useTaskActions(
     onStopSeeding,
     onReseed,
     onRetry,
+    skipRetryAlreadyDownloaded,
+    deleteRetryAlreadyDownloaded,
     onRedownload,
     closeRedownloadOverwriteDialog,
     confirmRedownloadOverwrite,

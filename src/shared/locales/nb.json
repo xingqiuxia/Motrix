@@ -60,7 +60,8 @@
     "reset": "Tilbakestill",
     "retry": "Prøv igjen",
     "save": "Lagre",
-    "showPassword": "Vis passord"
+    "showPassword": "Vis passord",
+    "add": "Legg til"
   },
   "directoryPicker": {
     "back": "Tilbake",
@@ -867,6 +868,12 @@
         "retryDialogTitle": "Prøv nedlastingen på nytt",
         "retryDialogDescription": "Rediger forespørselsparametrene for {{name}} for å starte en ny nedlasting. Den mislykkede oppgaven og den delvise filen beholdes.",
         "retryDialogProgress": "Nedlasting {{current}} av {{total}}",
+        "retryAlreadyDownloadedTitle": "Nedlastingen er allerede fullført",
+        "retryAlreadyDownloadedDescription": "«{{name}}» er allerede lastet ned til {{path}}. Hopp over oppgaven eller slett den mislykkede oppgaven. Den nedlastede filen beholdes.",
+        "retryDuplicateTaskTitle": "Filen eller oppgaven finnes allerede",
+        "retryDuplicateTaskDescription": "Det finnes allerede en fil eller nedlastningsoppgave kalt «{{name}}» i {{path}}. Hopp over oppgaven eller slett den mislykkede oppgaven. Den eksisterende filen og oppgaven beholdes.",
+        "retryAlreadyDownloadedSkip": "Hopp over oppgave",
+        "retryAlreadyDownloadedDelete": "Slett mislykket oppgave",
         "downloadToDevice": "Download to this device",
         "revealInFileStation": "Show in File Station",
         "nasFileUnavailable": "File access could not be authorized. Check the account and folder permissions.",
@@ -2916,6 +2923,12 @@
       },
       "toast": "Gjenopprettede avbrutte oppgaver: {{count}}. Klikk for å se gjennom dem."
     },
+    "retry": {
+
+      "alreadyDownloaded": "«{{name}}» ble allerede lastet ned. Oppgaven er fjernet; filen er fortsatt på {{path}}."
+
+    },
+
     "remove": {
       "deleteFilesLabel": "Slett nedlastede filer",
       "description": "«{{name}}» fjernes fra nedlastingslisten.",

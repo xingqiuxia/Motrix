@@ -12,6 +12,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   FsCreateCollisionGuard,
+  findActiveDuplicateHttpTask,
   isTerminalTaskStatus,
 } from './create-collision-policy'
 
@@ -156,6 +157,43 @@ describe('FsCreateCollisionGuard.decide', () => {
     expect(unlinkMock).not.toHaveBeenCalled()
   })
 
+  it('skips an active owner whose staging path uses forward slashes', async () => {
+    fsWith([])
+    const decision = await new FsCreateCollisionGuard().decide({
+      ...INPUT,
+      tasks: [
+        httpTask({
+          status: TaskStatus.Downloading,
+          diskPath: STAGING_PATH.replaceAll(path.sep, '/'),
+        }),
+      ],
+    })
+    expect(decision).toEqual({
+      action: 'skip',
+      reason: 'active-staging',
+      finalPath: FINAL_PATH,
+      ownerTaskId: 't1',
+    })
+    expect(unlinkMock).not.toHaveBeenCalled()
+  })
+
+  it('matches an active owner case-insensitively on Windows', async () => {
+    if (process.platform !== 'win32') return
+    fsWith([])
+    const decision = await new FsCreateCollisionGuard().decide({
+      ...INPUT,
+      tasks: [
+        httpTask({
+          status: TaskStatus.Queued,
+          diskPath: STAGING_PATH.toUpperCase(),
+        }),
+      ],
+    })
+    expect(decision.action).toBe('skip')
+    expect(decision.reason).toBe('active-staging')
+    expect(decision.ownerTaskId).toBe('t1')
+  })
+
   it('deletes a stale staging file when the owning task is terminal', async () => {
     fsWith([STAGING_PATH])
     const decision = await new FsCreateCollisionGuard().decide({
@@ -207,5 +245,80 @@ describe('FsCreateCollisionGuard.decide', () => {
     })
     expect(decision.action).toBe('proceed')
     expect(unlinkMock).toHaveBeenCalledWith(STAGING_PATH)
+  })
+})
+
+const MODEL_URL =
+  'https://hf-mirror.com/ultimaterex/Qwen4-35B-A3B-W4A16-AutoRound/resolve/main/model-fp8-ple-00007.safetensors'
+
+describe('findActiveDuplicateHttpTask', () => {
+  it('matches an active task with the same URL and target folder', () => {
+    const active = httpTask({
+      id: 'active',
+      status: TaskStatus.Downloading,
+      uris: [MODEL_URL],
+    })
+    expect(
+      findActiveDuplicateHttpTask([active], {
+        saveDir: SAVE_DIR,
+        uris: [MODEL_URL],
+      })
+    ).toBe(active)
+  })
+
+  it('matches adopted tasks through instance URLs and separator variants', () => {
+    const template = httpTask({ id: 'adopted', status: TaskStatus.Queued })
+    const adopted = httpTask({
+      id: 'adopted',
+      status: TaskStatus.Queued,
+      saveDir: SAVE_DIR.replaceAll(path.sep, '/'),
+      uris: [],
+      instances: [
+        {
+          ...template.instances[0],
+          uris: [MODEL_URL],
+        },
+      ],
+    })
+    expect(
+      findActiveDuplicateHttpTask([adopted], {
+        saveDir: SAVE_DIR,
+        uris: [MODEL_URL],
+      })
+    ).toBe(adopted)
+  })
+
+  it('ignores terminal tasks, other folders, other URLs and the excluded task', () => {
+    const completed = httpTask({
+      id: 'completed',
+      status: TaskStatus.Completed,
+      uris: [MODEL_URL],
+    })
+    const otherFolder = httpTask({
+      id: 'other-folder',
+      status: TaskStatus.Queued,
+      saveDir: path.join('d', 'other'),
+      uris: [MODEL_URL],
+    })
+    const otherUrl = httpTask({
+      id: 'other-url',
+      status: TaskStatus.Queued,
+      uris: [`${MODEL_URL}?mirror=1`],
+    })
+    const excluded = httpTask({
+      id: 'self',
+      status: TaskStatus.Queued,
+      uris: [MODEL_URL],
+    })
+    expect(
+      findActiveDuplicateHttpTask(
+        [completed, otherFolder, otherUrl, excluded],
+        {
+          saveDir: SAVE_DIR,
+          uris: [MODEL_URL],
+          excludeTaskId: 'self',
+        }
+      )
+    ).toBeUndefined()
   })
 })
